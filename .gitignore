@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.env.local
+*.tsbuildinfo
+
+# AWS SAM & LocalStack
+.aws-sam/
+samconfig.toml
+localstack-data/
+
+# Media / Scratch / Local Tools
+.local_media/
+.tools/
+.tools-venv/
+demo/assets/
+*.mp4
+*.mov
+*.wav
+*.mp3
+*.log
+.env
+.env.*

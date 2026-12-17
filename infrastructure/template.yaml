@@ -1,0 +1,482 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Andaaz Se — Winter Recipes from Dadi (Serverless Multimodal + Strands + Cedar Pipeline)
+
+Parameters:
+  BedrockVisionModelId:
+    Type: String
+    Default: apac.amazon.nova-pro-v1:0
+  BedrockTextModelId:
+    Type: String
+    Default: apac.amazon.nova-lite-v1:0
+  UseMockLlm:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+  TranscribeVocabName:
+    Type: String
+    Default: andaaz-se-hinglish-vocab
+
+Globals:
+  Function:
+    Timeout: 120
+    MemorySize: 1024
+    Environment:
+      Variables:
+        S3_BUCKET: !Ref MediaBucket
+        RECIPES_TABLE: !Ref RecipesTable
+        MOMENTS_TABLE: !Ref MomentsTable
+        DADI_UNITS_TABLE: !Ref DadiUnitsTable
+        BEDROCK_VISION_MODEL_ID: !Ref BedrockVisionModelId
+        BEDROCK_TEXT_MODEL_ID: !Ref BedrockTextModelId
+        BEDROCK_GUARDRAIL_ID: !GetAtt RecipeGuardrail.GuardrailId
+        BEDROCK_GUARDRAIL_VERSION: !GetAtt RecipeGuardrailVersion.Version
+        USE_MOCK_LLM: !Ref UseMockLlm
+        TRANSCRIBE_VOCAB_NAME: !Ref TranscribeVocabName
+
+Resources:
+  MediaBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      CorsConfiguration:
+        CorsRules:
+          - AllowedHeaders: ["*"]
+            AllowedMethods: [GET, PUT, HEAD]
+            AllowedOrigins: ["*"]
+            MaxAge: 3600
+
+  RecipesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: recipe_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: recipe_id
+          KeyType: HASH
+
+  MomentsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: recipe_id
+          AttributeType: S
+        - AttributeName: moment_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: recipe_id
+          KeyType: HASH
+        - AttributeName: moment_id
+          KeyType: RANGE
+
+  DadiUnitsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: family_id
+          AttributeType: S
+        - AttributeName: unit_name
+          AttributeType: S
+      KeySchema:
+        - AttributeName: family_id
+          KeyType: HASH
+        - AttributeName: unit_name
+          KeyType: RANGE
+
+  RecipeGuardrail:
+    Type: AWS::Bedrock::Guardrail
+    Properties:
+      Name: !Sub "${AWS::StackName}-recipe-grounding-guardrail"
+      Description: Enforces strict recipe grounding and denies medical/health claims.
+      BlockedInputMessaging: "Please ask only about cooking steps, ingredients, or visual cues visible in the video."
+      BlockedOutputsMessaging: "Removed ungrounded or medical claim from recipe output."
+      TopicPolicyConfig:
+        TopicsConfig:
+          - Name: MedicalAndHealthClaims
+            Definition: "Medical advice, disease prevention/cure claims, blood sugar/cholesterol/weight-loss claims, or nutritional therapy."
+            Examples:
+              - "Gajar ka halwa cures winter colds and boosts immunity."
+              - "Eat this daily to control diabetes."
+            Type: DENY
+      ContextualGroundingPolicyConfig:
+        FiltersConfig:
+          - Type: GROUNDING
+            Threshold: 0.7
+          - Type: RELEVANCE
+            Threshold: 0.7
+
+  RecipeGuardrailVersion:
+    Type: AWS::Bedrock::GuardrailVersion
+    Properties:
+      GuardrailIdentifier: !GetAtt RecipeGuardrail.GuardrailId
+      Description: Initial v1 grounding and health-claim guardrail
+
+  FamilyUserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub "${AWS::StackName}-family-users"
+      AutoVerifiedAttributes: [email]
+      UsernameAttributes: [email]
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireSymbols: false
+          RequireUppercase: true
+
+  FamilyUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: !Sub "${AWS::StackName}-web-client"
+      UserPoolId: !Ref FamilyUserPool
+      GenerateSecret: false
+      ExplicitAuthFlows:
+        - ALLOW_USER_SRP_AUTH
+        - ALLOW_USER_PASSWORD_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+
+  AndaazApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName: prod
+      Cors:
+        AllowMethods: "'GET,POST,DELETE,OPTIONS'"
+        AllowHeaders: "'Content-Type,Authorization'"
+        AllowOrigin: "'*'"
+      Auth:
+        Authorizers:
+          CognitoAuthorizer:
+            UserPoolArn: !GetAtt FamilyUserPool.Arn
+
+  PrepareFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      PackageType: Image
+      MemorySize: 2048
+      Timeout: 300
+      ImageConfig:
+        Command: ["backend.lambdas.media_processor.prepare_handler"]
+      Policies:
+        - S3CrudPolicy:
+            BucketName: !Ref MediaBucket
+        - DynamoDBCrudPolicy:
+            TableName: !Ref RecipesTable
+    Metadata:
+      DockerTag: media-prepare-v1
+      DockerContext: ..
+      Dockerfile: backend/containers/media/Dockerfile
+
+  ExtractFramesFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      PackageType: Image
+      MemorySize: 2048
+      Timeout: 300
+      ImageConfig:
+        Command: ["backend.lambdas.media_processor.extract_frames_handler"]
+      Policies:
+        - S3CrudPolicy:
+            BucketName: !Ref MediaBucket
+        - DynamoDBCrudPolicy:
+            TableName: !Ref MomentsTable
+    Metadata:
+      DockerTag: media-extract-v1
+      DockerContext: ..
+      Dockerfile: backend/containers/media/Dockerfile
+
+  TranscribeFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: python3.12
+      CodeUri: ..
+      Handler: backend.lambdas.transcribe_service.lambda_handler
+      Timeout: 600
+      Policies:
+        - S3CrudPolicy:
+            BucketName: !Ref MediaBucket
+        - Statement:
+            - Effect: Allow
+              Action:
+                - transcribe:StartTranscriptionJob
+                - transcribe:GetTranscriptionJob
+                - transcribe:CreateVocabulary
+                - transcribe:GetVocabulary
+              Resource: "*"
+
+  DetectMomentsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: python3.12
+      CodeUri: ..
+      Handler: backend.lambdas.moment_detector.lambda_handler
+      Policies:
+        - S3ReadPolicy:
+            BucketName: !Ref MediaBucket
+        - DynamoDBCrudPolicy:
+            TableName: !Ref MomentsTable
+
+  VisionReadFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      PackageType: Image
+      MemorySize: 2048
+      Timeout: 180
+      ImageConfig:
+        Command: ["backend.lambdas.pipeline_handlers.vision_read_handler"]
+      Policies:
+        - S3CrudPolicy:
+            BucketName: !Ref MediaBucket
+        - DynamoDBCrudPolicy:
+            TableName: !Ref RecipesTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref MomentsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref DadiUnitsTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+                - bedrock:InvokeModelWithResponseStream
+              Resource: "*"
+    Metadata:
+      DockerTag: cv-vision-v1
+      DockerContext: ..
+      Dockerfile: backend/containers/media/Dockerfile
+
+  ConfidenceGateFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: python3.12
+      CodeUri: ..
+      Handler: backend.lambdas.confidence_gate.lambda_handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref MomentsTable
+
+  WaitForHumanFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: python3.12
+      CodeUri: ..
+      Handler: backend.lambdas.pipeline_handlers.wait_for_human_handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref RecipesTable
+
+  RecipeGenerateFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: python3.12
+      CodeUri: ..
+      Handler: backend.lambdas.pipeline_handlers.recipe_generate_handler
+      Timeout: 180
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref RecipesTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref MomentsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref DadiUnitsTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+                - bedrock:InvokeModelWithResponseStream
+                - bedrock:ApplyGuardrail
+              Resource: "*"
+
+  PublishFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: python3.12
+      CodeUri: ..
+      Handler: backend.lambdas.pipeline_handlers.publish_handler
+      Policies:
+        - S3CrudPolicy:
+            BucketName: !Ref MediaBucket
+        - DynamoDBCrudPolicy:
+            TableName: !Ref RecipesTable
+
+  AndaazSeStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      DefinitionUri: statemachine/pipeline.asl.json
+      DefinitionSubstitutions:
+        PrepareFunctionArn: !GetAtt PrepareFunction.Arn
+        TranscribeFunctionArn: !GetAtt TranscribeFunction.Arn
+        DetectMomentsFunctionArn: !GetAtt DetectMomentsFunction.Arn
+        ExtractFramesFunctionArn: !GetAtt ExtractFramesFunction.Arn
+        VisionReadFunctionArn: !GetAtt VisionReadFunction.Arn
+        ConfidenceGateFunctionArn: !GetAtt ConfidenceGateFunction.Arn
+        WaitForHumanFunctionArn: !GetAtt WaitForHumanFunction.Arn
+        RecipeGenerateFunctionArn: !GetAtt RecipeGenerateFunction.Arn
+        PublishFunctionArn: !GetAtt PublishFunction.Arn
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref PrepareFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref TranscribeFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref DetectMomentsFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref ExtractFramesFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref VisionReadFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref ConfidenceGateFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref WaitForHumanFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref RecipeGenerateFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref PublishFunction
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      PackageType: Image
+      MemorySize: 1536
+      ImageConfig:
+        Command: ["backend.lambdas.api_handlers.api_lambda_handler"]
+      Environment:
+        Variables:
+          STATE_MACHINE_ARN: !Ref AndaazSeStateMachine
+      Policies:
+        - S3CrudPolicy:
+            BucketName: !Ref MediaBucket
+        - DynamoDBCrudPolicy:
+            TableName: !Ref RecipesTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref MomentsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref DadiUnitsTable
+        - StepFunctionsExecutionPolicy:
+            StateMachineName: !GetAtt AndaazSeStateMachine.Name
+        - Statement:
+            - Effect: Allow
+              Action:
+                - states:SendTaskSuccess
+                - states:SendTaskFailure
+                - bedrock:InvokeModel
+                - polly:SynthesizeSpeech
+              Resource: "*"
+      Events:
+        DemoRecipe:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AndaazApi
+            Path: /demo/recipe
+            Method: GET
+        DemoAudio:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AndaazApi
+            Path: /demo/audio
+            Method: POST
+        DemoPanCheck:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AndaazApi
+            Path: /recipes/demo-gajar-ka-halwa/steps/{step_id}/pan-check
+            Method: POST
+        UploadUrl:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AndaazApi
+            Path: /recipes/upload-url
+            Method: POST
+            Auth:
+              Authorizer: CognitoAuthorizer
+        StartRecipe:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AndaazApi
+            Path: /recipes/{recipe_id}/start
+            Method: POST
+            Auth:
+              Authorizer: CognitoAuthorizer
+        GetRecipe:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AndaazApi
+            Path: /recipes/{recipe_id}
+            Method: GET
+            Auth:
+              Authorizer: CognitoAuthorizer
+        ConfirmMoment:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AndaazApi
+            Path: /recipes/{recipe_id}/moments/{moment_id}/confirm
+            Method: POST
+            Auth:
+              Authorizer: CognitoAuthorizer
+        PrivatePanCheck:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AndaazApi
+            Path: /recipes/{recipe_id}/steps/{step_id}/pan-check
+            Method: POST
+            Auth:
+              Authorizer: CognitoAuthorizer
+        SaveDadiUnit:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AndaazApi
+            Path: /dadi-units
+            Method: POST
+            Auth:
+              Authorizer: CognitoAuthorizer
+        RecipeAudio:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AndaazApi
+            Path: /recipes/{recipe_id}/audio
+            Method: POST
+            Auth:
+              Authorizer: CognitoAuthorizer
+        DeleteRecipe:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AndaazApi
+            Path: /recipes/{recipe_id}
+            Method: DELETE
+            Auth:
+              Authorizer: CognitoAuthorizer
+    Metadata:
+      DockerTag: cv-api-v1
+      DockerContext: ..
+      Dockerfile: backend/containers/media/Dockerfile
+
+Outputs:
+  ApiUrl:
+    Description: API Gateway base URL
+    Value: !Sub "https://${AndaazApi}.execute-api.${AWS::Region}.amazonaws.com/prod"
+  MediaBucketName:
+    Description: Private S3 bucket for videos, audio, frames, and exports
+    Value: !Ref MediaBucket
+  UserPoolId:
+    Description: Cognito User Pool ID
+    Value: !Ref FamilyUserPool
+  UserPoolClientId:
+    Description: Cognito User Pool App Client ID
+    Value: !Ref FamilyUserPoolClient
+  StateMachineArn:
+    Description: Step Functions State Machine ARN
+    Value: !Ref AndaazSeStateMachine
+  GuardrailId:
+    Description: Bedrock Guardrail ID
+    Value: !GetAtt RecipeGuardrail.GuardrailId

@@ -1,0 +1,116 @@
+{
+  "Comment": "Andaaz Se — Winter Recipes from Dadi Multimodal Pipeline with Human-in-the-Loop Gate",
+  "StartAt": "PrepareMedia",
+  "States": {
+    "PrepareMedia": {
+      "Type": "Task",
+      "Resource": "${PrepareFunctionArn}",
+      "Next": "TranscribeAudio"
+    },
+    "TranscribeAudio": {
+      "Type": "Task",
+      "Resource": "${TranscribeFunctionArn}",
+      "ResultPath": "$.transcribe",
+      "Next": "DetectMoments"
+    },
+    "DetectMoments": {
+      "Type": "Task",
+      "Resource": "${DetectMomentsFunctionArn}",
+      "Parameters": {
+        "recipe_id.$": "$.recipe_id",
+        "transcript_key.$": "$.transcribe.transcript_key"
+      },
+      "ResultPath": "$.detected",
+      "Next": "ExtractFrames"
+    },
+    "ExtractFrames": {
+      "Type": "Task",
+      "Resource": "${ExtractFramesFunctionArn}",
+      "Parameters": {
+        "recipe_id.$": "$.recipe_id",
+        "video_key.$": "$.video_key",
+        "video_metadata.$": "$.video_metadata",
+        "moments.$": "$.detected.moments"
+      },
+      "ResultPath": "$.frames",
+      "Next": "VisionReadMap"
+    },
+    "VisionReadMap": {
+      "Type": "Map",
+      "ItemsPath": "$.frames.moments",
+      "MaxConcurrency": 2,
+      "ItemSelector": {
+        "recipe_id.$": "$.recipe_id",
+        "moment.$": "$$.Map.Item.Value"
+      },
+      "ItemProcessor": {
+        "ProcessorConfig": {
+          "Mode": "INLINE"
+        },
+        "StartAt": "VisionReadMoment",
+        "States": {
+          "VisionReadMoment": {
+            "Type": "Task",
+            "Resource": "${VisionReadFunctionArn}",
+            "End": true
+          }
+        }
+      },
+      "ResultPath": "$.analyzed_moments",
+      "Next": "ConfidenceGate"
+    },
+    "ConfidenceGate": {
+      "Type": "Task",
+      "Resource": "${ConfidenceGateFunctionArn}",
+      "Parameters": {
+        "recipe_id.$": "$.recipe_id",
+        "analyzed_moments.$": "$.analyzed_moments"
+      },
+      "ResultPath": "$.gate",
+      "Next": "NeedsHumanChoice"
+    },
+    "NeedsHumanChoice": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.gate.needs_human",
+          "BooleanEquals": true,
+          "Next": "WaitForHumanReview"
+        }
+      ],
+      "Default": "GenerateRecipe"
+    },
+    "WaitForHumanReview": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke.waitForTaskToken",
+      "Parameters": {
+        "FunctionName": "${WaitForHumanFunctionArn}",
+        "Payload": {
+          "recipe_id.$": "$.recipe_id",
+          "needs_human_moment_ids.$": "$.gate.needs_human_moment_ids",
+          "task_token.$": "$$.Task.Token"
+        }
+      },
+      "ResultPath": "$.human_review",
+      "Next": "GenerateRecipe"
+    },
+    "GenerateRecipe": {
+      "Type": "Task",
+      "Resource": "${RecipeGenerateFunctionArn}",
+      "Parameters": {
+        "recipe_id.$": "$.recipe_id"
+      },
+      "ResultPath": "$.generated",
+      "Next": "PublishRecipe"
+    },
+    "PublishRecipe": {
+      "Type": "Task",
+      "Resource": "${PublishFunctionArn}",
+      "Parameters": {
+        "recipe_id.$": "$.recipe_id",
+        "published_recipe.$": "$.generated.published_recipe"
+      },
+      "End": true
+    }
+  }
+}

@@ -1,0 +1,294 @@
+{
+  "version": "1.0.0",
+  "units": "g_per_cm3",
+  "ingredients": {
+    "pyaaz": {
+      "label": "Chopped Onions (Pyaaz)",
+      "density_min": 0.55,
+      "density_max": 0.65,
+      "state": "solid_chopped",
+      "household_unit": "tbsp",
+      "grams_per_tbsp": 10.0
+    },
+    "onion": {
+      "label": "Chopped Onions",
+      "density_min": 0.55,
+      "density_max": 0.65,
+      "state": "solid_chopped",
+      "household_unit": "tbsp",
+      "grams_per_tbsp": 10.0
+    },
+    "namak": {
+      "label": "Table Salt (Namak)",
+      "density_min": 1.15,
+      "density_max": 1.25,
+      "state": "powder_granular",
+      "household_unit": "tsp",
+      "grams_per_tsp": 6.0
+    },
+    "salt": {
+      "label": "Table Salt",
+      "density_min": 1.15,
+      "density_max": 1.25,
+      "state": "powder_granular",
+      "household_unit": "tsp",
+      "grams_per_tsp": 6.0
+    },
+    "cheeni": {
+      "label": "Granulated Sugar (Cheeni)",
+      "density_min": 0.80,
+      "density_max": 0.88,
+      "state": "powder_granular",
+      "household_unit": "tbsp",
+      "grams_per_tbsp": 12.5
+    },
+    "sugar": {
+      "label": "Granulated Sugar",
+      "density_min": 0.80,
+      "density_max": 0.88,
+      "state": "powder_granular",
+      "household_unit": "tbsp",
+      "grams_per_tbsp": 12.5
+    },
+    "gajar": {
+      "label": "Grated Carrots (Gajar)",
+      "density_min": 0.50,
+      "density_max": 0.60,
+      "state": "solid_chopped",
+      "household_unit": "cup",
+      "grams_per_cup": 130.0
+    },
+    "khoya": {
+      "label": "Crumbled Khoya / Mawa",
+      "density_min": 0.85,
+      "density_max": 0.95,
+      "state": "solid_chopped",
+      "household_unit": "tbsp",
+      "grams_per_tbsp": 14.0
+    },
+    "mawa": {
+      "label": "Crumbled Khoya / Mawa",
+      "density_min": 0.85,
+      "density_max": 0.95,
+      "state": "solid_chopped",
+      "household_unit": "tbsp",
+      "grams_per_tbsp": 14.0
+    },
+    "ghee": {
+      "label": "Melted Desi Ghee",
+      "density_min": 0.89,
+      "density_max": 0.93,
+      "state": "liquid",
+      "household_unit": "tbsp",
+      "grams_per_tbsp": 13.6
+    },
+    "tel": {
+      "label": "Cooking Oil (Tel)",
+      "density_min": 0.90,
+      "density_max": 0.93,
+      "state": "liquid",
+      "household_unit": "tbsp",
+      "grams_per_tbsp": 13.8
+    },
+    "haldi": {
+      "label": "Turmeric Powder (Haldi)",
+      "density_min": 0.45,
+      "density_max": 0.55,
+      "state": "powder_granular",
+      "household_unit": "tsp",
+      "grams_per_tsp": 2.5
+    },
+    "mirch": {
+      "label": "Red Chilli Powder (Lal Mirch)",
+      "density_min": 0.45,
+      "density_max": 0.55,
+      "state": "powder_granular",
+      "household_unit": "tsp",
+      "grams_per_tsp": 2.4
+    },
+    "jeera": {
+      "label": "Cumin Seeds (Jeera)",
+      "density_min": 0.42,
+      "density_max": 0.48,
+      "state": "powder_granular",
+      "household_unit": "tsp",
+      "grams_per_tsp": 2.2
+    },
+    "elaichi": {
+      "label": "Cardamom Powder (Elaichi)",
+      "density_min": 0.42,
+      "density_max": 0.50,
+      "state": "powder_granular",
+      "household_unit": "tsp",
+      "grams_per_tsp": 2.1
+    },
+    "paneer": {
+      "label": "Crumbled / Cubed Paneer",
+      "density_min": 0.72,
+      "density_max": 0.84,
+      "state": "solid_chopped",
+      "household_unit": "cup",
+      "grams_per_cup": 180.0
+    },
+    "dal": {
+      "label": "Raw Lentils (Dal)",
+      "density_min": 0.78,
+      "density_max": 0.86,
+      "state": "solid_chopped",
+      "household_unit": "katori",
+      "grams_per_katori": 125.0
+    },
+    "kishmish": {
+      "label": "Raisins & Dry Fruits",
+      "density_min": 0.62,
+      "density_max": 0.72,
+      "state": "solid_chopped",
+      "household_unit": "tbsp",
+      "grams_per_tbsp": 10.0
+    },
+    "milk": {
+      "label": "Full-Cream Milk (Doodh)",
+      "density_min": 1.02,
+      "density_max": 1.04,
+      "state": "liquid",
+      "household_unit": "cup",
+      "grams_per_cup": 250.0
+    },
+    "doodh": {
+      "label": "Full-Cream Milk (Doodh)",
+      "density_min": 1.02,
+      "density_max": 1.04,
+      "state": "liquid",
+      "household_unit": "cup",
+      "grams_per_cup": 250.0
+    },
+    "butter": {
+      "label": "Butter (Makkhan)",
+      "density_min": 0.91,
+      "density_max": 0.95,
+      "state": "solid_chopped",
+      "household_unit": "tbsp",
+      "grams_per_tbsp": 14.2
+    },
+    "makkhan": {
+      "label": "Butter (Makkhan)",
+      "density_min": 0.91,
+      "density_max": 0.95,
+      "state": "solid_chopped",
+      "household_unit": "tbsp",
+      "grams_per_tbsp": 14.2
+    },
+    "tamatar": {
+      "label": "Chopped Tomatoes (Tamatar)",
+      "density_min": 0.92,
+      "density_max": 0.98,
+      "state": "solid_chopped",
+      "household_unit": "cup",
+      "grams_per_cup": 180.0
+    },
+    "tomato": {
+      "label": "Chopped Tomatoes",
+      "density_min": 0.92,
+      "density_max": 0.98,
+      "state": "solid_chopped",
+      "household_unit": "cup",
+      "grams_per_cup": 180.0
+    },
+    "aloo": {
+      "label": "Boiled / Mashed Potatoes (Aloo)",
+      "density_min": 0.88,
+      "density_max": 1.02,
+      "state": "solid_chopped",
+      "household_unit": "cup",
+      "grams_per_cup": 210.0
+    },
+    "potato": {
+      "label": "Boiled / Mashed Potatoes",
+      "density_min": 0.88,
+      "density_max": 1.02,
+      "state": "solid_chopped",
+      "household_unit": "cup",
+      "grams_per_cup": 210.0
+    },
+    "matar": {
+      "label": "Green Peas (Matar)",
+      "density_min": 0.62,
+      "density_max": 0.72,
+      "state": "solid_chopped",
+      "household_unit": "cup",
+      "grams_per_cup": 145.0
+    },
+    "peas": {
+      "label": "Green Peas",
+      "density_min": 0.62,
+      "density_max": 0.72,
+      "state": "solid_chopped",
+      "household_unit": "cup",
+      "grams_per_cup": 145.0
+    },
+    "shimla": {
+      "label": "Chopped Capsicum (Shimla Mirch)",
+      "density_min": 0.55,
+      "density_max": 0.65,
+      "state": "solid_chopped",
+      "household_unit": "cup",
+      "grams_per_cup": 150.0
+    },
+    "capsicum": {
+      "label": "Chopped Capsicum",
+      "density_min": 0.55,
+      "density_max": 0.65,
+      "state": "solid_chopped",
+      "household_unit": "cup",
+      "grams_per_cup": 150.0
+    },
+    "masala": {
+      "label": "Spice Blend / Pav Bhaji Masala",
+      "density_min": 0.48,
+      "density_max": 0.58,
+      "state": "powder_granular",
+      "household_unit": "tbsp",
+      "grams_per_tbsp": 8.0
+    },
+    "adrak": {
+      "label": "Ginger-Garlic Paste (Adrak-Lahsun)",
+      "density_min": 0.96,
+      "density_max": 1.04,
+      "state": "solid_chopped",
+      "household_unit": "tsp",
+      "grams_per_tsp": 5.0
+    },
+    "lahsun": {
+      "label": "Garlic (Lahsun)",
+      "density_min": 0.90,
+      "density_max": 1.02,
+      "state": "solid_chopped",
+      "household_unit": "tsp",
+      "grams_per_tsp": 5.0
+    },
+    "dhania": {
+      "label": "Fresh Coriander (Dhania)",
+      "density_min": 0.20,
+      "density_max": 0.30,
+      "state": "solid_chopped",
+      "household_unit": "tbsp",
+      "grams_per_tbsp": 4.0
+    },
+    "nimbu": {
+      "label": "Lemon Juice (Nimbu)",
+      "density_min": 1.01,
+      "density_max": 1.03,
+      "state": "liquid",
+      "household_unit": "tbsp",
+      "grams_per_tbsp": 15.0
+    },
+    "default": {
+      "label": "Culinary Ingredient",
+      "density_min": 0.65,
+      "density_max": 0.85,
+      "state": "solid_chopped",
+      "household_unit": "tbsp",
+      "grams_per_tbsp": 11.0
+    }
+  }
+}

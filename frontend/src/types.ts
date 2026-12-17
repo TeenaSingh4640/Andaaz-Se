@@ -1,0 +1,264 @@
+export type SourceType = 'spoken' | 'seen' | 'weighed' | 'human_confirmed'
+export type ConfidenceLevel = 'high' | 'medium' | 'low'
+export type TrustBadge = 'Verified by Family' | 'Estimated from Video' | 'Anchored to Scale'
+
+export interface PipelineStage {
+  id: string
+  label: string
+  service: string
+  status: 'pending' | 'running' | 'done' | 'failed'
+  detail: string
+}
+
+export interface GestureAnalysis {
+  hand_or_utensil: string
+  fill_observation: string
+  reference_comparison: string
+}
+
+export interface CalibratedQuantity {
+  min: number
+  max: number
+  unit: string
+  approx_household_equivalent?: string | null
+  source: SourceType
+  confidence: ConfidenceLevel
+  basis?: string | null
+  trust_badge?: TrustBadge
+  note?: string | null
+}
+
+export interface RecipeIngredient {
+  name: string
+  quantity: CalibratedQuantity
+  moment_id: string
+  transcript_snippet: string
+  start_ms: number
+  end_ms: number
+}
+
+export interface RecipeStep {
+  step_number: number
+  step_id: string
+  title: string
+  instruction: string
+  hinglish_cue?: string | null
+  visual_cue_description: string
+  moment_id: string
+  transcript_snippet: string
+  start_ms: number
+  end_ms: number
+  clip_key?: string | null
+  keyframe_keys: string[]
+  best_frame_index?: number
+  ask_dadi_cue?: string | null
+  family_note?: string | null
+  trust_badge?: TrustBadge
+  ingredients_used: RecipeIngredient[]
+}
+
+export interface ReferenceObject {
+  name: string
+  volume_ml?: number | null
+  weight_g?: number | null
+  frame_index: number
+  notes?: string | null
+}
+
+export interface AnchorWeight {
+  ingredient: string
+  total_amount: number
+  unit: string
+  notes?: string | null
+}
+
+export interface PublishedRecipe {
+  recipe_id: string
+  title: string
+  subtitle: string
+  owner_id: string
+  is_demo: boolean
+  status: string
+  created_at: string
+  updated_at: string
+  reference_object?: ReferenceObject | null
+  anchor_weights: AnchorWeight[]
+  ingredients: RecipeIngredient[]
+  steps: RecipeStep[]
+  moments_count: number
+  human_confirmed_count: number
+}
+
+export interface VideoExtractionSummary {
+  recipe_id: string
+  dish_name: string
+  cooking_method: string
+  duration_ms: number
+  fps: number
+  resolution: string
+  full_transcript: string
+  ingredients_mentioned: string[]
+  utensils_mentioned: string[]
+  cooking_stages: string[]
+  vague_phrases: Array<{
+    moment_id: string
+    phrase: string
+    spoken_text: string
+    ingredient: string
+    start_ms: number
+  }>
+  visual_cues: Array<{ moment_id: string; spoken_text: string; start_ms: number }>
+  time_flame_cues: Array<{ moment_id: string; spoken_text: string; start_ms: number }>
+  camera_blind_cues: Array<{
+    moment_id: string
+    spoken_text: string
+    reason?: string | null
+    start_ms: number
+  }>
+}
+
+export interface CVTelemetryData {
+  peak_frame_indices?: number[]
+  best_frame_index?: number
+  scale_calibration?: {
+    px_per_cm: number
+    basis: string
+    reference_label: string
+    reference_cm: number
+    reference_px: number
+    scale_uncertainty: number
+  }
+  hand_tracking?: {
+    detected: boolean
+    confidence: number
+    palm_width_px: number
+    pinch_aperture_px: number
+    finger_curl_ratio: number
+  }
+  segmentation?: {
+    frame_index: number
+    ingredient_area_px: number
+    skin_occlusion_ratio: number
+    blur_laplacian_var: number
+    roi_bbox: number[]
+  }
+  volumetric?: {
+    gesture_proxy: string
+    area_cm2: number
+    equivalent_radius_cm: number
+    volume_min_cm3: number
+    volume_max_cm3: number
+    min_grams: number
+    max_grams: number
+    household_equivalent: string
+    cv_uncertainty_score: number
+    math_summary: string
+  }
+  pan_state?: {
+    best_frame_index: number
+    sharpness_laplacian_var: number
+    edge_density: number
+    gloss_highlight_ratio: number
+    browning_delta_e: number
+    pan_summary: string
+  }
+}
+
+export interface MomentAnalysisCard {
+  moment: {
+    moment_id: string
+    recipe_id: string
+    start_ms: number
+    end_ms: number
+    spoken_text: string
+    matched_phrase?: string | null
+    ingredient_guess: string
+    type: string
+    is_camera_blind: boolean
+    camera_blind_reason?: string | null
+    keyframe_keys: string[]
+    annotated_frame_key?: string | null
+    clip_key?: string | null
+  }
+  vision: {
+    moment_id: string
+    spoken_phrase: string
+    ingredient: string
+    action: string
+    gesture_analysis: GestureAnalysis
+    quantity: {
+      min: number
+      max: number
+      unit: string
+      approx_household_equivalent?: string | null
+      basis: string
+    }
+    visual_cue: { description: string; best_frame_index: number }
+    sound_cue?: string | null
+    time_cue_seconds?: number | null
+    camera_blind_cue?: string | null
+    confidence: ConfidenceLevel
+    evidence: string[]
+    conflicts_with_speech: boolean
+    needs_human: boolean
+    question_for_human?: string | null
+    cv_uncertainty_score?: number | null
+    cv_telemetry?: CVTelemetryData | null
+  }
+  cv_telemetry?: CVTelemetryData | null
+  annotated_frame_key?: string | null
+  gate: {
+    moment_id: string
+    status: 'VERIFIED' | 'NEEDS_HUMAN'
+    reasons: string[]
+    ask_dadi_cue: boolean
+    question_for_human?: string | null
+  }
+  calibrated_quantity: CalibratedQuantity
+  human_confirmation?: {
+    moment_id: string
+    confirmed_min: number
+    confirmed_max: number
+    unit: string
+    ask_dadi_note?: string | null
+    save_as_dadi_unit?: string | null
+    confirmed_by: string
+  } | null
+  status?: string
+}
+
+export interface DemoBundle {
+  recipe: PublishedRecipe
+  extraction_summary: VideoExtractionSummary
+  moment_analyses: MomentAnalysisCard[]
+  dadi_units: Array<{
+    family_id: string
+    unit_name: string
+    label_hi: string
+    equivalent_g?: number | null
+    equivalent_ml?: number | null
+    calibrated_by: string
+  }>
+  sample_hitl_review_flow: Array<Record<string, unknown>>
+  transcript: string
+}
+
+export interface PollyAudioResponse {
+  recipe_id: string
+  lang: 'en' | 'hi'
+  mode: 'polly_s3' | 'browser_tts'
+  voice: string
+  script: string
+  audio_url?: string | null
+}
+
+export interface PanCheckResult {
+  recipe_id: string
+  step_id: string
+  status: 'ready' | 'keep_cooking' | 'needs_attention' | 'unclear'
+  visual_assessment: string
+  guidance: string
+  confidence: ConfidenceLevel
+  evidence: string[]
+  matched_cue: string
+}
