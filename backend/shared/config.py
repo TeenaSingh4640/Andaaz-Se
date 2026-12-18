@@ -21,6 +21,8 @@ class AppConfig:
     use_mock_llm: bool
     localstack_endpoint: str | None
     transcribe_vocab_name: str
+    whisper_model_size: str = "small"
+    whisper_beam_size: int = 3
 
 
 def load_config() -> AppConfig:
@@ -44,4 +46,6 @@ def load_config() -> AppConfig:
         transcribe_vocab_name=os.environ.get(
             "TRANSCRIBE_VOCAB_NAME", "andaaz-se-hinglish-vocab"
         ),
+        whisper_model_size=os.environ.get("WHISPER_MODEL_SIZE", "small"),
+        whisper_beam_size=max(1, int(os.environ.get("WHISPER_BEAM_SIZE", "3"))),
     )

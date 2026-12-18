@@ -9,7 +9,8 @@ from typing import Any
 
 from backend.agents.recipe_agent import RecipeWriterAgent
 from backend.agents.vision_agent import CulinaryInsightAgent
-from backend.cv.pipeline import run_cv_pipeline_on_frames
+from backend.cv.object_detector import detect_culinary_objects
+from backend.cv.pipeline import decode_jpeg_frames, run_cv_pipeline_on_frames
 from backend.lambdas.confidence_gate import evaluate_moment_gate
 from backend.lambdas.local_asr import transcribe_audio_local
 from backend.lambdas.media_processor import (
@@ -21,6 +22,7 @@ from backend.lambdas.media_processor import (
 from backend.lambdas.moment_detector import (
     build_extraction_summary,
     detect_moments_from_transcript,
+    merge_open_ended_moments,
 )
 from backend.shared.calibration import resolve_calibrated_quantity
 from backend.shared.config import AppConfig
@@ -217,9 +219,20 @@ def run_local_pipeline_until_gate(
         asr_mode = "provided"
         asr_json = transcript_json
         if asr_json is None:
-            asr_json = transcribe_audio_local(audio_path) if has_audio else None
+            asr_json = (
+                transcribe_audio_local(
+                    audio_path,
+                    model_size=cfg.whisper_model_size,
+                    beam_size=cfg.whisper_beam_size,
+                )
+                if has_audio
+                else None
+            )
             if asr_json is not None:
-                asr_mode = f"whisper ({asr_json.get('detected_language', 'multi')})"
+                asr_mode = (
+                    f"whisper-{asr_json.get('whisper_model', cfg.whisper_model_size)} "
+                    f"({asr_json.get('detected_language', 'multi')})"
+                )
             else:
                 asr_mode = "silent-video fallback" if not has_audio else "silent-audio fallback"
                 asr_json = build_dish_aware_fallback_transcript(
@@ -234,9 +247,40 @@ def run_local_pipeline_until_gate(
             store, recipe_id, stages, "DETECT_MOMENTS", "running",
             "Detecting dish, ingredients, utensils & vague cues...", "ANALYZING"
         )
+        vision_agent = CulinaryInsightAgent(config=cfg)
+        full_t = (asr_json.get("results", {}).get("transcripts") or [{}])[0].get("transcript", "")
         moments = detect_moments_from_transcript(recipe_id, asr_json)
+
+        open_ended = None
+        if not cfg.use_mock_llm:
+            preview_dir = recipe_dir / "_overview_frames"
+            dur = max(int(meta.get("duration_ms", 0)), 4000)
+            preview = extract_moment_keyframes_and_clip(
+                video_path=video_path,
+                out_dir=preview_dir,
+                start_ms=0,
+                end_ms=dur,
+                duration_ms=dur,
+                num_frames=4,
+            )
+            preview_bytes = [fp.read_bytes() for fp in preview.get("frame_paths", [])]
+            decoded_prev = decode_jpeg_frames(preview_bytes[:1])
+            det_preview = [o.to_dict() for o in detect_culinary_objects(decoded_prev[0])] if decoded_prev else []
+            open_ended = vision_agent.extract_open_ended_overview(
+                transcript_text=full_t,
+                representative_frames_bytes=preview_bytes,
+                filename=filename,
+                user_title=user_title,
+                detected_objects=det_preview,
+            )
+            moments = merge_open_ended_moments(
+                recipe_id=recipe_id,
+                rule_moments=moments,
+                multimodal_extraction=open_ended,
+                duration_ms=dur,
+            )
+
         if not moments:
-            full_t = (asr_json.get("results", {}).get("transcripts") or [{}])[0].get("transcript", "")
             moments = _fallback_visual_moments(recipe_id, meta["duration_ms"], full_t)
 
         summary = build_extraction_summary(
@@ -246,6 +290,7 @@ def run_local_pipeline_until_gate(
             video_metadata=meta,
             filename=filename,
             user_title=user_title,
+            multimodal_extraction=open_ended,
         )
         store.update_recipe(
             recipe_id,
@@ -304,7 +349,6 @@ def run_local_pipeline_until_gate(
         anchor_models = [AnchorWeight.model_validate(a) for a in anchor_dicts]
         dadi_models = [DadiUnit.model_validate(d) for d in dadi_units_dicts]
 
-        vision_agent = CulinaryInsightAgent(config=cfg)
         needs_human_ids: list[str] = []
 
         for idx, m in enumerate(moments, start=1):
@@ -316,6 +360,9 @@ def run_local_pipeline_until_gate(
                 ingredient_guess=m.ingredient_guess,
                 reference_object=ref_obj_dict,
                 anchor_weights=anchor_dicts,
+                audio_path=audio_path if has_audio else None,
+                start_ms=m.start_ms,
+                end_ms=m.end_ms,
             )
             cv_dict = cv_tel.to_dict()
             if cv_tel.segmentation.annotated_jpeg_bytes:

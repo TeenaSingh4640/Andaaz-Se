@@ -9,6 +9,11 @@ import cv2
 import numpy as np
 
 from backend.cv.hand_tracker import HandObservation
+from backend.cv.object_detector import (
+    DetectedCulinaryObject,
+    detect_culinary_objects,
+    resolve_utensil_cm,
+)
 
 DEFAULT_ADULT_PALM_CM = 8.0  # Standardized adult Index MCP (#5) -> Pinky MCP (#17) ~7.5-8.5 cm
 STANDARD_KATORI_DIAMETER_CM = 9.5
@@ -23,6 +28,7 @@ class ScaleCalibration:
     reference_cm: float
     reference_px: float
     scale_uncertainty: float  # fractional uncertainty, e.g. 0.08 for +-8%
+    detector_backend: str = "geometric_rim"
 
 
 def detect_circular_utensil_px(frame_bgr: np.ndarray) -> float | None:
@@ -43,10 +49,29 @@ def detect_circular_utensil_px(frame_bgr: np.ndarray) -> float | None:
         maxRadius=max_r,
     )
     if circles is not None and len(circles[0]) > 0:
-        # Pick the best-scoring primary circle (first returned by HoughCircles)
         radius = float(circles[0][0][2])
         return round(radius * 2.0, 2)
     return None
+
+
+def _select_best_utensil(
+    objects: list[DetectedCulinaryObject],
+    ref_name: str,
+) -> DetectedCulinaryObject | None:
+    if not objects:
+        return None
+    if ref_name:
+        tokens = [t for t in ref_name.lower().split() if len(t) > 2]
+        matched = [o for o in objects if any(tok in o.label.lower() for tok in tokens)]
+        if matched:
+            return max(matched, key=lambda o: o.confidence)
+    # Prefer precision small/medium calibration vessels (katori/spoon/tadka pan) over huge woks
+    small_med = [
+        o for o in objects
+        if o.label in {"steel katori", "teaspoon", "tablespoon", "tadka pan", "cup", "bowl"}
+    ]
+    pool = small_med or objects
+    return max(pool, key=lambda o: o.confidence)
 
 
 def calibrate_spatial_scale(
@@ -54,8 +79,9 @@ def calibrate_spatial_scale(
     hand_obs: list[HandObservation],
     reference_object: dict[str, Any] | None = None,
     anchor_weights: list[dict[str, Any]] | None = None,
+    detected_objects: list[DetectedCulinaryObject] | None = None,
 ) -> ScaleCalibration:
-    """Compute px_per_cm using Priority 1 (Hand Biometric) -> Priority 2 (Utensil) -> Priority 3 (Anchor)."""
+    """Compute px_per_cm using Priority 1 (Hand Biometric) -> Priority 2 (ONNX/CV Utensil) -> Priority 3 (Anchor)."""
     # 1. Hand-Biometric Anchor (Primary Automatic Scale)
     detected_hands = [h for h in hand_obs if h.detected and h.palm_width_px >= 16.0]
     if detected_hands:
@@ -68,27 +94,39 @@ def calibrate_spatial_scale(
             reference_cm=DEFAULT_ADULT_PALM_CM,
             reference_px=best_hand.palm_width_px,
             scale_uncertainty=0.08,
+            detector_backend="mediapipe_hands",
         )
 
-    # 2. Known Kitchen Utensil Anchor (User Frame-1 tag or circular vessel detection)
+    # 2. Known Kitchen Utensil Anchor via Zero-Shot ONNX / Multi-Scale Geometric Detector
     ref_name = (reference_object or {}).get("name", "").lower()
-    expected_cm = STANDARD_KATORI_DIAMETER_CM
-    if "spoon" in ref_name or "chamach" in ref_name or "tbsp" in ref_name:
-        expected_cm = STANDARD_TABLESPOON_LEN_CM
+    objs = list(detected_objects) if detected_objects else []
+    if not objs:
+        for frame in frames_bgr[:3]:
+            objs = detect_culinary_objects(frame, reference_hint=ref_name)
+            if objs:
+                break
 
-    for frame in frames_bgr[:3]:
-        diam_px = detect_circular_utensil_px(frame)
-        if diam_px and diam_px >= 24.0:
-            px_per_cm = round(diam_px / expected_cm, 3)
-            return ScaleCalibration(
-                px_per_cm=max(px_per_cm, 1.0),
-                basis="utensil_anchor",
-                reference_label=(reference_object or {}).get("name") or "Detected Steel Katori Rim",
-                reference_cm=expected_cm,
-                reference_px=diam_px,
-                scale_uncertainty=0.14,
-            )
+    best_obj = _select_best_utensil(objs, ref_name)
+    if best_obj and best_obj.diameter_or_span_px >= 20.0:
+        expected_cm = resolve_utensil_cm(ref_name) if ref_name else best_obj.reference_cm
+        px_per_cm = round(best_obj.diameter_or_span_px / max(expected_cm, 1.0), 3)
+        unc = 0.11 if best_obj.backend == "onnx_yoloworld" else 0.13
+        return ScaleCalibration(
+            px_per_cm=max(px_per_cm, 1.0),
+            basis="utensil_anchor",
+            reference_label=(
+                (reference_object or {}).get("name")
+                or f"Detected {best_obj.label.title()} ({best_obj.backend})"
+            ),
+            reference_cm=expected_cm,
+            reference_px=best_obj.diameter_or_span_px,
+            scale_uncertainty=unc,
+            detector_backend=best_obj.backend,
+        )
 
+    expected_cm = STANDARD_TABLESPOON_LEN_CM if any(
+        k in ref_name for k in ("spoon", "chamach", "tbsp")
+    ) else STANDARD_KATORI_DIAMETER_CM
     if reference_object:
         w = frames_bgr[0].shape[1] if frames_bgr else 480
         est_px = round(w * 0.22, 1)
@@ -99,6 +137,7 @@ def calibrate_spatial_scale(
             reference_cm=expected_cm,
             reference_px=est_px,
             scale_uncertainty=0.22,
+            detector_backend="reference_metadata_fallback",
         )
 
     # 3. Pre-Cook Anchor Weight / Uncalibrated frame fallback
@@ -111,6 +150,7 @@ def calibrate_spatial_scale(
             reference_cm=10.0,
             reference_px=round(w * 0.25, 1),
             scale_uncertainty=0.25,
+            detector_backend="anchor_weight_ratio",
         )
 
     return ScaleCalibration(
@@ -120,4 +160,5 @@ def calibrate_spatial_scale(
         reference_cm=8.0,
         reference_px=round(w * 0.18, 1),
         scale_uncertainty=0.45,
+        detector_backend="frame_width_heuristic",
     )

@@ -6,7 +6,12 @@ import re
 from typing import Any
 
 from backend.shared.config import load_config
-from backend.shared.schemas import DetectedMoment, MomentType, VideoExtractionSummary
+from backend.shared.schemas import (
+    DetectedMoment,
+    MomentType,
+    OpenEndedRecipeExtraction,
+    VideoExtractionSummary,
+)
 from backend.shared.store import RecipeStore, get_store
 
 QUANTITY_PHRASES = (
@@ -15,16 +20,27 @@ QUANTITY_PHRASES = (
     "bas itna",
     "ek mutthi",
     "ek katori",
+    "ek chamach",
+    "ek cup",
     "chutki bhar",
     "andaaz se",
     "itna sa",
     "thoda aur",
     "aise",
     "a little",
+    "little bit",
     "a pinch",
+    "pinch of",
     "a handful",
+    "handful of",
+    "a splash",
+    "splash of",
+    "drizzle of",
+    "half cup",
+    "one cup",
     "one spoon",
     "two spoons",
+    "one ladle",
 )
 
 CUE_PHRASES = (
@@ -69,6 +85,19 @@ ACTION_VERBS = (
     "stir",
     "roast",
     "add",
+    "pour",
+    "drizzle",
+    "sprinkle",
+    "simmer",
+    "boil",
+    "toss",
+    "spread",
+    "fold",
+    "whisk",
+    "saute",
+    "fry",
+    "temper",
+    "garnish",
 )
 
 CAMERA_BLIND_MARKERS = (
@@ -135,15 +164,26 @@ INGREDIENT_KEYWORDS = {
 
 UTENSIL_KEYWORDS = (
     "tawa",
+    "dosa tawa",
     "masher",
     "cooker",
+    "pressure cooker",
     "kadhai",
+    "handi",
+    "wok",
+    "skillet",
+    "saucepan",
     "pan",
+    "pot",
     "katori",
     "chamcha",
     "chamach",
     "parat",
     "kalchi",
+    "ladle",
+    "whisk",
+    "spatula",
+    "colander",
     "bowl",
     "spoon",
     "kaddukas",
@@ -260,13 +300,91 @@ def extract_word_tokens(transcribe_json: dict[str, Any]) -> list[dict[str, Any]]
     return words
 
 
+NON_INGREDIENT_STOPWORDS = {
+    "thoda", "sa", "ek", "mutthi", "chutki", "bhar", "bas", "itna", "andaaz", "se",
+    "dalo", "daal", "do", "milao", "bhuno", "pakao", "karo", "seko", "aur",
+    "jab", "tak", "ho", "jaye", "aise", "na", "ab", "yahan", "yeh", "mein", "me",
+    "ke", "ka", "ki", "ko", "the", "a", "an", "some", "little", "bit", "of", "in",
+    "into", "to", "until", "is", "are", "add", "pour", "mix", "stir", "roast",
+    "boil", "simmer", "toss", "spread", "fold", "whisk", "drizzle", "sprinkle",
+    "garnish", "fry", "saute", "pan", "tawa", "kadhai", "bowl", "spoon", "ladle",
+    "cup", "katori", "minute", "minutes", "der", "flame", "heat", "dheemi", "tej",
+    "aanch", "golden", "brown", "soft", "ready", "now", "then", "well", "slowly",
+}
+
+
+def _extract_open_ended_noun_phrase(text: str) -> str | None:
+    """Extract an unlisted ingredient noun phrase (e.g. 'dosa batter', 'parmesan', 'curry leaves')."""
+    tokens = re.findall(r"[a-zA-Z]+(?:-[a-zA-Z]+)?", text.lower())
+    filtered: list[str] = []
+    for tok in tokens:
+        if tok in NON_INGREDIENT_STOPWORDS or len(tok) <= 2:
+            if filtered:
+                break
+            continue
+        filtered.append(tok)
+        if len(filtered) >= 2:
+            break
+    if filtered:
+        return " ".join(filtered)
+    return None
+
+
 def _guess_ingredient(window_text: str, focus_text: str | None = None) -> str:
     for candidate in ([focus_text] if focus_text else []) + [window_text]:
         lower = candidate.lower()
         for kw, canonical in INGREDIENT_KEYWORDS.items():
             if re.search(rf"\b{re.escape(kw)}\b", lower):
                 return canonical
+    # Open-ended noun extraction when not present in pre-listed dictionary
+    for candidate in ([focus_text] if focus_text else []) + [window_text]:
+        open_guess = _extract_open_ended_noun_phrase(candidate)
+        if open_guess:
+            return open_guess
     return "pan mixture"
+
+
+def merge_open_ended_moments(
+    recipe_id: str,
+    rule_moments: list[DetectedMoment],
+    multimodal_extraction: OpenEndedRecipeExtraction | None,
+    duration_ms: int = 0,
+) -> list[DetectedMoment]:
+    """Merge regex-detected transcript moments with open-ended visual/text moments from Bedrock."""
+    merged = list(rule_moments)
+    if multimodal_extraction is None or not multimodal_extraction.open_ended_moments:
+        return merged
+
+    next_num = len(merged) + 1
+    max_ms = max(duration_ms, 10_000)
+    for cand in multimodal_extraction.open_ended_moments:
+        t_ms = int(round(cand.approx_timestamp_s * 1000))
+        t_ms = min(max(0, t_ms), max(0, max_ms - 1000))
+        # Avoid duplicate moments within +-3s of an existing moment on same ingredient
+        if any(
+            abs(m.start_ms - t_ms) <= 3000
+            and (cand.ingredient.lower() in m.ingredient_guess.lower() or m.ingredient_guess == cand.ingredient)
+            for m in merged
+        ):
+            continue
+        is_blind, blind_reason = _classify_camera_blind(cand.spoken_or_visual_cue)
+        merged.append(
+            DetectedMoment(
+                moment_id=f"m_{next_num:03d}",
+                recipe_id=recipe_id,
+                start_ms=t_ms,
+                end_ms=min(max_ms, t_ms + 3000),
+                spoken_text=cand.spoken_or_visual_cue,
+                matched_phrase=cand.utensil or "visual+speech",
+                ingredient_guess=cand.ingredient,
+                type=cand.moment_type,
+                is_camera_blind=is_blind,
+                camera_blind_reason=blind_reason,
+            )
+        )
+        next_num += 1
+    merged.sort(key=lambda m: m.start_ms)
+    return merged
 
 
 def _classify_camera_blind(window_text: str) -> tuple[bool, str | None]:
@@ -376,8 +494,9 @@ def build_extraction_summary(
     video_metadata: dict[str, Any] | None = None,
     filename: str = "",
     user_title: str = "",
+    multimodal_extraction: OpenEndedRecipeExtraction | None = None,
 ) -> VideoExtractionSummary:
-    """Construct Stage A structured VideoExtractionSummary with dynamic dish & method detection."""
+    """Construct Stage A structured VideoExtractionSummary with open-ended dish & method detection."""
     video_metadata = video_metadata or {}
     transcripts = transcribe_json.get("results", {}).get("transcripts", [])
     full_text = transcripts[0].get("transcript", "") if transcripts else ""
@@ -389,13 +508,18 @@ def build_extraction_summary(
     for kw, canonical in INGREDIENT_KEYWORDS.items():
         if kw not in {"kadhai"} and re.search(rf"\b{re.escape(kw)}\b", lower) and canonical not in ingredients:
             ingredients.append(canonical)
+    # Include open-ended moment ingredients not in static table
+    for m in moments:
+        g = m.ingredient_guess.strip()
+        if g and g != "pan mixture" and g not in ingredients:
+            ingredients.append(g)
 
     utensils = [u for u in UTENSIL_KEYWORDS if re.search(rf"\b{re.escape(u)}\b", lower)]
 
     stages: list[str] = []
-    if "makkhan" in lower or "butter" in lower or "ghee" in lower or "tel" in lower:
+    if "makkhan" in lower or "butter" in lower or "ghee" in lower or "tel" in lower or "oil" in lower:
         stages.append("Heat butter / ghee / oil")
-    if "jeera" in lower or "tadka" in lower:
+    if "jeera" in lower or "tadka" in lower or "temper" in lower:
         stages.append("Temper spices (tadka)")
     if "pyaaz" in lower or "onion" in lower:
         stages.append("Sauté onions until golden")
@@ -407,23 +531,40 @@ def build_extraction_summary(
         stages.append("Toast buttered pav on tawa")
     if "gajar" in lower or "carrot" in lower:
         stages.append("Roast grated carrots (bhunna)")
-    if "dal" in lower or "paneer" in lower or "sarson" in lower:
+    if "dal" in lower or "paneer" in lower or "sarson" in lower or "simmer" in lower or "boil" in lower:
         stages.append("Simmer & fold primary base")
     if "doodh" in lower or "milk" in lower:
         stages.append("Simmer in milk")
-    if "cheeni" in lower or "sugar" in lower or "namak" in lower or "salt" in lower:
+    if "cheeni" in lower or "sugar" in lower or "namak" in lower or "salt" in lower or "season" in lower:
         stages.append("Season & balance flavour")
-    if "khoya" in lower or "mawa" in lower or "elaichi" in lower or "dhania" in lower or "nimbu" in lower:
+    if "khoya" in lower or "mawa" in lower or "elaichi" in lower or "dhania" in lower or "nimbu" in lower or "garnish" in lower:
         stages.append("Finish with aromatics & garnish")
     if not stages:
         stages.append("Prep & cook ingredients in pan")
 
-    dish_name, cooking_method = infer_dish_name_and_method(
-        full_text=full_text,
-        filename=filename,
-        user_title=user_title,
-        ingredients=ingredients,
-    )
+    cuisine = "Indian / Hinglish Home Cooking"
+    extraction_mode = "hybrid_cv_rule"
+
+    if multimodal_extraction is not None:
+        dish_name = multimodal_extraction.dish_name
+        cuisine = multimodal_extraction.cuisine or cuisine
+        cooking_method = multimodal_extraction.cooking_method
+        extraction_mode = "bedrock_multimodal"
+        for ing in multimodal_extraction.ingredients:
+            if ing and ing not in ingredients:
+                ingredients.append(ing)
+        for ut in multimodal_extraction.utensils:
+            if ut and ut not in utensils:
+                utensils.append(ut)
+        if multimodal_extraction.cooking_stages:
+            stages = list(multimodal_extraction.cooking_stages)
+    else:
+        dish_name, cooking_method = infer_dish_name_and_method(
+            full_text=full_text,
+            filename=filename,
+            user_title=user_title,
+            ingredients=ingredients,
+        )
 
     vague_phrases = [
         {
@@ -468,7 +609,9 @@ def build_extraction_summary(
     return VideoExtractionSummary(
         recipe_id=recipe_id,
         dish_name=dish_name,
+        cuisine=cuisine,
         cooking_method=cooking_method,
+        extraction_mode=extraction_mode,
         duration_ms=int(video_metadata.get("duration_ms", 0)),
         fps=float(video_metadata.get("fps", 0.0)),
         resolution=str(video_metadata.get("resolution", "unknown")),

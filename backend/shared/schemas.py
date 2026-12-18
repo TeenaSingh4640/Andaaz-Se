@@ -80,6 +80,7 @@ class VisionMomentAnalysis(BaseModel):
     confidence: ConfidenceLevel
     evidence: list[str] = Field(min_length=1)
     conflicts_with_speech: bool = False
+    speech_mismatch_reason: str | None = None
     needs_human: bool = False
     question_for_human: str | None = None
     cv_uncertainty_score: float | None = Field(default=None, ge=0, le=1)
@@ -169,12 +170,37 @@ class DetectedMoment(BaseModel):
         return self
 
 
+class OpenEndedMomentCandidate(BaseModel):
+    """Open-ended culinary moment inferred visually/textually by multimodal LLM."""
+
+    approx_timestamp_s: float = Field(ge=0.0)
+    spoken_or_visual_cue: str = Field(min_length=1)
+    ingredient: str = Field(min_length=1)
+    utensil: str | None = None
+    moment_type: MomentType = "action"
+
+
+class OpenEndedRecipeExtraction(BaseModel):
+    """Zero-template open-ended dish, cuisine, ingredient, and utensil extraction via Bedrock Multimodal."""
+
+    dish_name: str = Field(min_length=1)
+    cuisine: str = "Home-Style"
+    cooking_method: str = Field(min_length=1)
+    ingredients: list[str] = Field(default_factory=list)
+    utensils: list[str] = Field(default_factory=list)
+    cooking_stages: list[str] = Field(default_factory=list)
+    open_ended_moments: list[OpenEndedMomentCandidate] = Field(default_factory=list)
+    visual_observations: list[str] = Field(default_factory=list)
+
+
 class VideoExtractionSummary(BaseModel):
     """Stage A structured overview extracted from audio + transcript + video metadata."""
 
     recipe_id: str
     dish_name: str = "Home-Style Recipe"
+    cuisine: str = ""
     cooking_method: str = ""
+    extraction_mode: str = "hybrid_cv_rule"
     duration_ms: int = 0
     fps: float = 0.0
     resolution: str = "unknown"

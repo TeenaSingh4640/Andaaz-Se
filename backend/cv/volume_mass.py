@@ -9,7 +9,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from backend.cv.hand_tracker import HandObservation
+from backend.cv.hand_tracker import HandObservation, TemporalActionMetrics
 from backend.cv.scale_calibrator import ScaleCalibration
 from backend.cv.segmentation import SegmentationResult
 
@@ -21,12 +21,98 @@ def load_density_table() -> dict[str, Any]:
     return json.loads(DENSITY_TABLE_PATH.read_text(encoding="utf-8"))
 
 
+CATEGORY_DENSITY_PROFILES: dict[str, dict[str, Any]] = {
+    "liquid": {
+        "density_min": 0.96,
+        "density_max": 1.08,
+        "state": "liquid",
+        "category": "liquid_sauce_batter",
+    },
+    "dry_powder": {
+        "density_min": 0.48,
+        "density_max": 0.68,
+        "state": "solid",
+        "grams_per_tsp": 2.8,
+        "grams_per_tbsp": 8.4,
+        "category": "dry_flour_spice_powder",
+    },
+    "leafy_herb": {
+        "density_min": 0.22,
+        "density_max": 0.36,
+        "state": "solid",
+        "grams_per_cup": 30.0,
+        "category": "leafy_greens_herbs",
+    },
+    "grain_pasta": {
+        "density_min": 0.56,
+        "density_max": 0.78,
+        "state": "solid",
+        "grams_per_cup": 115.0,
+        "category": "grains_pasta_legumes",
+    },
+    "dense_solid": {
+        "density_min": 0.85,
+        "density_max": 1.05,
+        "state": "solid",
+        "grams_per_tbsp": 14.0,
+        "category": "cheese_dairy_protein",
+    },
+    "chopped_produce": {
+        "density_min": 0.52,
+        "density_max": 0.72,
+        "state": "solid",
+        "grams_per_cup": 135.0,
+        "category": "chopped_vegetables",
+    },
+}
+
+
+def infer_open_ended_density(ingredient_guess: str) -> dict[str, Any] | None:
+    """Infer realistic culinary bulk density dynamically for any unlisted dish ingredient."""
+    lower = ingredient_guess.lower()
+    if any(k in lower for k in (
+        "batter", "sauce", "broth", "stock", "puree", "chutney", "coconut milk",
+        "cream", "curd", "yogurt", "dahi", "buttermilk", "vinegar", "water", "paani",
+        "tamarind", "imli", "olive oil", "sesame oil", "ghee", "juice",
+    )):
+        return dict(CATEGORY_DENSITY_PROFILES["liquid"])
+    if any(k in lower for k in (
+        "powder", "flour", "atta", "maida", "besan", "rava", "suji", "semolina",
+        "cornflour", "oregano", "chilli flakes", "cocoa", "spice", "seasoning", "chili",
+    )):
+        return dict(CATEGORY_DENSITY_PROFILES["dry_powder"])
+    if any(k in lower for k in (
+        "leaves", "leaf", "curry leaf", "kadi patta", "basil", "mint", "pudina",
+        "spinach", "palak", "methi", "cilantro", "parsley", "coriander",
+    )):
+        return dict(CATEGORY_DENSITY_PROFILES["leafy_herb"])
+    if any(k in lower for k in (
+        "rice", "chawal", "basmati", "pasta", "penne", "spaghetti", "macaroni",
+        "noodles", "quinoa", "oats", "lentil", "rajma", "chana", "chickpea", "vermicelli",
+    )):
+        return dict(CATEGORY_DENSITY_PROFILES["grain_pasta"])
+    if any(k in lower for k in (
+        "cheese", "mozzarella", "parmesan", "cheddar", "tofu", "chicken", "egg",
+        "mutton", "fish", "prawns", "shrimp", "curd",
+    )):
+        return dict(CATEGORY_DENSITY_PROFILES["dense_solid"])
+    if any(k in lower for k in (
+        "mushroom", "broccoli", "carrot", "zucchini", "drumstick", "brinjal", "eggplant",
+        "okra", "bhindi", "cabbage", "cauliflower", "gobhi", "corn", "pepper", "bean",
+    )):
+        return dict(CATEGORY_DENSITY_PROFILES["chopped_produce"])
+    return None
+
+
 def lookup_ingredient_density(ingredient_guess: str) -> dict[str, Any]:
     table = load_density_table()["ingredients"]
     lower = ingredient_guess.lower()
     for key, entry in table.items():
         if key != "default" and key in lower:
             return entry
+    inferred = infer_open_ended_density(ingredient_guess)
+    if inferred is not None:
+        return inferred
     return table["default"]
 
 
@@ -92,8 +178,9 @@ def estimate_volume_and_mass(
     seg: SegmentationResult,
     flow_mags: list[float],
     fps: float = 2.5,
+    temporal_action: TemporalActionMetrics | None = None,
 ) -> VolumetricEstimate:
-    """Convert segmented pixel area + scale calibration into physical volume and mass intervals."""
+    """Convert segmented pixel area + temporal pour physics + scale calibration into mass intervals."""
     density_entry = lookup_ingredient_density(ingredient_guess)
     rho_min = float(density_entry["density_min"])
     rho_max = float(density_entry["density_max"])
@@ -143,16 +230,37 @@ def estimate_volume_and_mass(
             f"Pinch aperture d={aperture_cm:.2f}cm → calibrated pinch volume [{v_min},{v_max}] ml"
         )
     elif proxy == "liquid_pour":
-        # Continuous pour duration dt via optical flow active frames x aperture flow-rate bounds
-        active_frames = max(1, sum(1 for m in flow_mags if m > 0.35))
-        dt_s = round(active_frames / max(fps, 1.0), 2)
-        flow_min, flow_max = 4.0, 7.5  # ml/s steady home bottle/spoon pour bounds
-        v_min = max(10.0, dt_s * flow_min)
-        v_max = max(v_min * 1.35, dt_s * flow_max)
-        math_str = (
-            f"Pour flow Δt={dt_s}s ({active_frames} active frames) × [{flow_min},{flow_max}] ml/s "
-            f"→ [{v_min:.1f},{v_max:.1f}] ml"
-        )
+        # Temporal pour physics: directional flow duration dt + stream cross-section + tilt angle
+        if temporal_action is not None and temporal_action.active_pour_frames > 0:
+            active_frames = temporal_action.active_pour_frames
+            dt_s = max(0.5, temporal_action.pour_duration_s)
+            tilt_deg = temporal_action.container_tilt_deg
+            stream_cm = round(temporal_action.stream_width_px / max(scale.px_per_cm, 1.0), 2)
+            if temporal_action.action_type == "thin_drizzle":
+                flow_min, flow_max = 1.8, 4.2  # thin drizzle / small spoon stream (ml/s)
+            elif temporal_action.action_type == "heavy_pour":
+                tilt_boost = 1.0 + min(max(tilt_deg - 35.0, 0.0) / 80.0, 0.45)
+                flow_min = round(5.5 * tilt_boost, 2)
+                flow_max = round(10.5 * tilt_boost, 2)
+            else:
+                flow_min, flow_max = 3.2, 6.8
+            v_min = max(2.5, round(dt_s * flow_min, 2))
+            v_max = max(v_min * 1.35, round(dt_s * flow_max, 2))
+            math_str = (
+                f"Pour physics ({temporal_action.action_type}): Δt={dt_s}s ({active_frames}f) · "
+                f"tilt={tilt_deg}° · stream≈{stream_cm}cm × [{flow_min},{flow_max}] ml/s → "
+                f"[{v_min:.1f},{v_max:.1f}] ml"
+            )
+        else:
+            active_frames = max(1, sum(1 for m in flow_mags if m > 0.35))
+            dt_s = round(active_frames / max(fps, 1.0), 2)
+            flow_min, flow_max = 3.5, 7.0  # ml/s steady home bottle/spoon pour bounds
+            v_min = max(6.0, dt_s * flow_min)
+            v_max = max(v_min * 1.35, dt_s * flow_max)
+            math_str = (
+                f"Pour flow Δt={dt_s}s ({active_frames} active frames) × [{flow_min},{flow_max}] ml/s "
+                f"→ [{v_min:.1f},{v_max:.1f}] ml"
+            )
     else:
         # Spoon mound: spherical-cap over spoon bowl area
         r_eff = min(max(radius_cm, 0.8), 2.4)

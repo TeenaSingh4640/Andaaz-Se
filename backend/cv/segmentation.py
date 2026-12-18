@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 import cv2
 import mediapipe as mp
 import numpy as np
 
 from backend.cv.hand_tracker import HandObservation
+from backend.cv.object_detector import DetectedCulinaryObject
 from backend.cv.scale_calibrator import ScaleCalibration
 
 
@@ -40,10 +42,20 @@ def segment_ingredient_in_roi(
     hand_obs: HandObservation,
     scale: ScaleCalibration,
     label_text: str = "",
+    detected_objects: list[DetectedCulinaryObject] | None = None,
+    temporal_info: dict[str, Any] | None = None,
 ) -> SegmentationResult:
     """Segment foreground ingredient inside hand/utensil ROI and render annotated visual proof."""
     h, w = frame_bgr.shape[:2]
     x1, y1, x2, y2 = hand_obs.roi_bbox
+    if not hand_obs.detected and detected_objects:
+        # Use detected utensil interior ROI when hands are absent from frame
+        primary_vessel = max(detected_objects, key=lambda o: o.confidence)
+        vx1, vy1, vx2, vy2 = primary_vessel.bbox
+        vw, vh = vx2 - vx1, vy2 - vy1
+        pad_x, pad_y = int(vw * 0.08), int(vh * 0.08)
+        x1, y1 = max(0, vx1 + pad_x), max(0, vy1 + pad_y)
+        x2, y2 = min(w, vx2 - pad_x), min(h, vy2 - pad_y)
     x1, y1 = max(0, x1), max(0, y1)
     x2, y2 = min(w, max(x1 + 24, x2)), min(h, max(y1 + 24, y2))
 
@@ -114,6 +126,46 @@ def segment_ingredient_in_roi(
 
     # Draw ROI box
     cv2.rectangle(annotated, (x1, y1), (x2, y2), (245, 158, 11), 2)
+
+    # Draw Zero-Shot / Geometric Culinary Objects
+    if detected_objects:
+        for obj in detected_objects[:4]:
+            ox1, oy1, ox2, oy2 = obj.bbox
+            cv2.rectangle(annotated, (ox1, oy1), (ox2, oy2), (56, 189, 248), 2)
+            tag = f"{obj.label} ({obj.reference_cm:.1f}cm)"
+            cv2.putText(
+                annotated,
+                tag[:28],
+                (ox1 + 2, max(14, oy1 - 4)),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.42,
+                (56, 189, 248),
+                1,
+                cv2.LINE_AA,
+            )
+
+    # Draw Temporal Action / Pour Physics vector when active pour detected
+    if temporal_info and float(temporal_info.get("pour_duration_s", 0.0)) > 0:
+        px_mid = (x1 + x2) // 2
+        py_top = max(36, y1 + 8)
+        py_bot = min(h - 32, y2)
+        if py_bot > py_top + 12:
+            cv2.arrowedLine(annotated, (px_mid, py_top), (px_mid, py_bot), (14, 165, 233), 2, tipLength=0.25)
+        pour_tag = (
+            f"{temporal_info.get('action_type', 'pour')} | "
+            f"dt={temporal_info.get('pour_duration_s', 0)}s | "
+            f"tilt={temporal_info.get('container_tilt_deg', 0):.0f}deg"
+        )
+        cv2.putText(
+            annotated,
+            pour_tag[:42],
+            (16, max(18, h - 42)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.42,
+            (125, 211, 252),
+            1,
+            cv2.LINE_AA,
+        )
 
     # Draw MediaPipe 21-point hand skeleton if detected
     if hand_obs.detected and len(hand_obs.landmarks_px) == 21:

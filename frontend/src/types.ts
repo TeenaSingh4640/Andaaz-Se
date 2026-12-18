@@ -92,7 +92,9 @@ export interface PublishedRecipe {
 export interface VideoExtractionSummary {
   recipe_id: string
   dish_name: string
+  cuisine?: string
   cooking_method: string
+  extraction_mode?: string
   duration_ms: number
   fps: number
   resolution: string
@@ -127,7 +129,16 @@ export interface CVTelemetryData {
     reference_cm: number
     reference_px: number
     scale_uncertainty: number
+    detector_backend?: string
   }
+  detected_objects?: Array<{
+    label: string
+    confidence: number
+    bbox: number[]
+    diameter_or_span_px: number
+    reference_cm: number
+    backend: string
+  }>
   hand_tracking?: {
     detected: boolean
     confidence: number
@@ -135,6 +146,16 @@ export interface CVTelemetryData {
     pinch_aperture_px: number
     finger_curl_ratio: number
   }
+  temporal_action?: {
+    action_type: string
+    active_pour_frames: number
+    pour_duration_s: number
+    downward_flow_ratio: number
+    lateral_stir_ratio: number
+    stream_width_px: number
+    container_tilt_deg: number
+    motion_summary: string
+  } | null
   segmentation?: {
     frame_index: number
     ingredient_area_px: number
@@ -160,6 +181,18 @@ export interface CVTelemetryData {
     edge_density: number
     gloss_highlight_ratio: number
     browning_delta_e: number
+    steam_haze_score?: number
+    thermal_shimmer_score?: number
+    sound_cue_detected?: string | null
+    audio_sizzle?: {
+      has_audio_signal: boolean
+      acoustic_state: string
+      rms_db: number
+      spectral_centroid_hz: number
+      high_freq_sizzle_ratio: number
+      splutter_bursts_per_sec: number
+      audio_cue_summary?: string | null
+    } | null
     pan_summary: string
   }
 }
@@ -200,6 +233,7 @@ export interface MomentAnalysisCard {
     confidence: ConfidenceLevel
     evidence: string[]
     conflicts_with_speech: boolean
+    speech_mismatch_reason?: string | null
     needs_human: boolean
     question_for_human?: string | null
     cv_uncertainty_score?: number | null

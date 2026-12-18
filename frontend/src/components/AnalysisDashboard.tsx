@@ -45,10 +45,24 @@ export function AnalysisDashboard({ summary, moments, signedUrls }: Props) {
                 </p>
               </div>
             </div>
-            <span className="rounded-full bg-[#F4E9DA] px-3 py-1 text-xs font-semibold text-[#5B4538]">
-              {summary.vague_phrases.length} vague phrases ·{' '}
-              {summary.camera_blind_cues.length} sensory cues
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {summary.cuisine && (
+                <span className="rounded-full bg-[#EFE3D2] px-3 py-1 text-xs font-semibold text-[#5B4538]">
+                  {summary.cuisine}
+                </span>
+              )}
+              {summary.extraction_mode && (
+                <span className="rounded-full bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-800">
+                  {summary.extraction_mode === 'bedrock_multimodal'
+                    ? 'Bedrock Multimodal'
+                    : 'Open-Ended CV + ASR'}
+                </span>
+              )}
+              <span className="rounded-full bg-[#F4E9DA] px-3 py-1 text-xs font-semibold text-[#5B4538]">
+                {summary.vague_phrases.length} vague phrases ·{' '}
+                {summary.camera_blind_cues.length} sensory cues
+              </span>
+            </div>
           </div>
 
           <div className="mt-4 grid gap-4 md:grid-cols-2 lg:grid-cols-4">
@@ -182,8 +196,19 @@ export function AnalysisDashboard({ summary, moments, signedUrls }: Props) {
                         Ask Dadi
                       </span>
                     )}
+                    {card.vision.conflicts_with_speech && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2.5 py-0.5 text-[11px] font-bold text-rose-900">
+                        Speech vs Video Mismatch
+                      </span>
+                    )}
                   </div>
                 </div>
+
+                {card.vision.conflicts_with_speech && card.vision.speech_mismatch_reason && (
+                  <p className="mt-2 rounded-lg bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-900 ring-1 ring-rose-200">
+                    ⚠ {card.vision.speech_mismatch_reason}
+                  </p>
+                )}
 
                 <h4 className="mt-2 text-base font-bold text-[#2D211B]">
                   “{card.vision.spoken_phrase}”{' '}
@@ -276,8 +301,36 @@ export function AnalysisDashboard({ summary, moments, signedUrls }: Props) {
                       <p className="mt-0.5 text-[#6B5447]">
                         Mask: {cv.segmentation.ingredient_area_px} px ({cv.volumetric.area_cm2} cm²) ·
                         Sharpness: {cv.segmentation.blur_laplacian_var} · Hand landmarks:{' '}
-                        {cv.hand_tracking?.detected ? 'Locked (21 pts)' : 'Utensil/ROI fallback'}
+                        {cv.hand_tracking?.detected ? 'Locked (21 pts)' : 'Utensil/ROI anchor'}
                       </p>
+                    )}
+                    {(cv.detected_objects?.length || cv.temporal_action || cv.pan_state?.sound_cue_detected) && (
+                      <div className="mt-1.5 flex flex-wrap gap-1.5 pt-1 border-t border-amber-200/60">
+                        {cv.detected_objects?.slice(0, 3).map((obj, idx) => (
+                          <span
+                            key={idx}
+                            className="rounded-md bg-sky-100 px-2 py-0.5 font-mono text-[10px] font-semibold text-sky-900"
+                          >
+                            {obj.label} ({obj.reference_cm}cm)
+                          </span>
+                        ))}
+                        {cv.temporal_action && (
+                          <span className="rounded-md bg-indigo-100 px-2 py-0.5 font-mono text-[10px] font-semibold text-indigo-900">
+                            {cv.temporal_action.action_type}
+                            {cv.temporal_action.pour_duration_s > 0
+                              ? ` · Δt=${cv.temporal_action.pour_duration_s}s`
+                              : ''}
+                            {cv.temporal_action.container_tilt_deg > 0
+                              ? ` · tilt ${cv.temporal_action.container_tilt_deg}°`
+                              : ''}
+                          </span>
+                        )}
+                        {cv.pan_state?.sound_cue_detected && (
+                          <span className="rounded-md bg-rose-100 px-2 py-0.5 text-[10px] font-semibold text-rose-900">
+                            Audio-Visual: {cv.pan_state.sound_cue_detected}
+                          </span>
+                        )}
+                      </div>
                     )}
                   </div>
                 )}

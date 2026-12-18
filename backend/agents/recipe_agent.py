@@ -115,7 +115,7 @@ class RecipeWriterAgent:
             serialized_moments = [vm.model_dump() for vm in verified_moments]
             prompt = (
                 f"Create PublishedRecipe JSON for recipe_id='{recipe_id}', title='{title}', "
-                f"owner_id='{owner_id}', is_demo={is_demo}.\n"
+                f"subtitle='{subtitle}', owner_id='{owner_id}', is_demo={is_demo}.\n"
                 f"Verified Moments:\n{json.dumps(serialized_moments, ensure_ascii=False)}"
             )
             result = agent(prompt)

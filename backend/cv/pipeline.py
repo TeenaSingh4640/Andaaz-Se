@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import cv2
 import numpy as np
 
 from backend.cv.hand_tracker import (
-    compute_optical_flow_motion,
+    TemporalActionMetrics,
+    compute_flow_and_temporal_action,
     detect_hands_in_frames,
     select_peak_action_frames,
 )
+from backend.cv.object_detector import DetectedCulinaryObject, detect_culinary_objects
 from backend.cv.pan_analyzer import PanStateMetrics, analyze_pan_frames
 from backend.cv.scale_calibrator import ScaleCalibration, calibrate_spatial_scale
 from backend.cv.segmentation import SegmentationResult, segment_ingredient_in_roi
@@ -33,6 +36,8 @@ class CVTelemetry:
     volumetric: VolumetricEstimate
     pan_metrics: PanStateMetrics
     optical_flow_mags: list[float]
+    detected_objects: list[DetectedCulinaryObject] = field(default_factory=list)
+    temporal_action: TemporalActionMetrics | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -45,14 +50,17 @@ class CVTelemetry:
                 "reference_cm": self.scale.reference_cm,
                 "reference_px": self.scale.reference_px,
                 "scale_uncertainty": self.scale.scale_uncertainty,
+                "detector_backend": self.scale.detector_backend,
             },
+            "detected_objects": [obj.to_dict() for obj in self.detected_objects],
             "hand_tracking": {
                 "detected": self.hand_detected,
                 "confidence": self.hand_confidence,
-                "palm_width_px": self.palm_width_px,
+                "palm_width_px": self.hand_width_px if hasattr(self, "hand_width_px") else self.palm_width_px,
                 "pinch_aperture_px": self.pinch_aperture_px,
                 "finger_curl_ratio": self.finger_curl_ratio,
             },
+            "temporal_action": self.temporal_action.to_dict() if self.temporal_action else None,
             "segmentation": {
                 "frame_index": self.segmentation.frame_index,
                 "ingredient_area_px": self.segmentation.ingredient_area_px,
@@ -78,6 +86,12 @@ class CVTelemetry:
                 "edge_density": self.pan_metrics.edge_density,
                 "gloss_highlight_ratio": self.pan_metrics.gloss_highlight_ratio,
                 "browning_delta_e": self.pan_metrics.browning_delta_e,
+                "steam_haze_score": self.pan_metrics.steam_haze_score,
+                "thermal_shimmer_score": self.pan_metrics.thermal_shimmer_score,
+                "sound_cue_detected": self.pan_metrics.sound_cue_detected,
+                "audio_sizzle": (
+                    self.pan_metrics.audio_sizzle.to_dict() if self.pan_metrics.audio_sizzle else None
+                ),
                 "pan_summary": self.pan_metrics.pan_summary,
             },
             "optical_flow_mags": self.optical_flow_mags,
@@ -103,23 +117,30 @@ def run_cv_pipeline_on_frames(
     reference_object: dict[str, Any] | None = None,
     anchor_weights: list[dict[str, Any]] | None = None,
     fps: float = 2.5,
+    audio_path: Path | str | None = None,
+    start_ms: int = 0,
+    end_ms: int = 0,
 ) -> CVTelemetry:
-    """Execute Stages 2-5 (Scale -> Hand/ROI -> Segmentation -> Volume/Mass -> Pan-State)."""
+    """Execute Stages 2-5 (Zero-Shot Utensils -> Hand/Flow -> Scale -> Seg -> Pour Physics -> Audio-Visual Pan)."""
     frames_bgr = decode_jpeg_frames(frames_bytes)
     if not frames_bgr:
         # Fallback blank 320x240 frame if unit test passes non-image placeholder bytes
         frames_bgr = [np.full((240, 320, 3), 180, dtype=np.uint8)]
 
     hand_obs = detect_hands_in_frames(frames_bgr)
-    flow_mags = compute_optical_flow_motion(frames_bgr)
+    flow_mags, temporal_action = compute_flow_and_temporal_action(frames_bgr, hand_obs, fps=fps)
     peak_indices = select_peak_action_frames(frames_bgr, hand_obs, flow_mags, top_k=3)
     peak_idx = peak_indices[len(peak_indices) // 2] if peak_indices else 0
+
+    ref_hint = str((reference_object or {}).get("name", ""))
+    detected_objects = detect_culinary_objects(frames_bgr[peak_idx], reference_hint=ref_hint)
 
     scale = calibrate_spatial_scale(
         frames_bgr=frames_bgr,
         hand_obs=hand_obs,
         reference_object=reference_object,
         anchor_weights=anchor_weights,
+        detected_objects=detected_objects,
     )
 
     peak_hand = hand_obs[peak_idx]
@@ -128,6 +149,8 @@ def run_cv_pipeline_on_frames(
         hand_obs=peak_hand,
         scale=scale,
         label_text=ingredient_guess,
+        detected_objects=detected_objects,
+        temporal_info=temporal_action.to_dict(),
     )
     vol = estimate_volume_and_mass(
         spoken_text=spoken_text,
@@ -138,8 +161,14 @@ def run_cv_pipeline_on_frames(
         seg=seg,
         flow_mags=flow_mags,
         fps=fps,
+        temporal_action=temporal_action,
     )
-    pan_metrics = analyze_pan_frames(frames_bgr)
+    pan_metrics = analyze_pan_frames(
+        frames_bgr,
+        audio_wav_path=audio_path,
+        start_ms=start_ms,
+        end_ms=end_ms,
+    )
 
     best_idx = pan_metrics.best_frame_index if moment_type == "visual_cue" else peak_idx
 
@@ -156,4 +185,6 @@ def run_cv_pipeline_on_frames(
         volumetric=vol,
         pan_metrics=pan_metrics,
         optical_flow_mags=flow_mags,
+        detected_objects=detected_objects,
+        temporal_action=temporal_action,
     )

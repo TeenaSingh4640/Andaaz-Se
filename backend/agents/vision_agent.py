@@ -21,23 +21,34 @@ from backend.shared.config import AppConfig, load_config
 from backend.shared.schemas import (
     DetectedMoment,
     GestureAnalysis,
+    OpenEndedRecipeExtraction,
     PanCheckResult,
     VisionMomentAnalysis,
     VisionQuantity,
     VisualCue,
 )
 
+OPEN_ENDED_EXTRACTION_PROMPT = (
+    "You are an expert Culinary Multimodal Analyst examining keyframes and an ASR transcript "
+    "from ANY home cooking video (Indian, Hinglish, Italian, South Indian, Mughlai, Asian, etc.). "
+    "From the video frames and transcript, extract the exact dish_name (even if unlisted or misspelled), "
+    "cuisine, concise cooking_method, complete ingredients list, visible utensils (kadhai, tawa, saucepan, "
+    "colander, bowl, ladle, etc.), sequential cooking_stages, and any notable open_ended_moments where an "
+    "ingredient, pour, or cooking cue happens visually even if speech was brief. Return ONLY valid JSON."
+)
+
 VISION_SYSTEM_PROMPT = (
     "You are the CulinaryInsightAgent analysing ordered keyframes + Computer Vision telemetry "
-    "from a home cooking video of any dish (e.g., gajar ka halwa, dal tadka, paneer bhurji, sarson ka saag). "
+    "from a home cooking video of ANY dish (e.g., masala dosa, biryani, pasta, sambar, pav bhaji, gajar ka halwa). "
     "You receive: (a) spoken Hinglish/Hindi/English words around this timestamp, "
     "(b) CV-annotated visual proof image + 4–6 chronological keyframes, "
-    "(c) CV scale calibration (px_per_cm), segmentation area, and geometric mass interval, "
+    "(c) CV scale calibration (px_per_cm), detected utensils, temporal pour physics, and mass interval, "
     "(d) known reference object and pre-cook anchor weights, and (e) saved Dadi personal units. "
     "Return ONLY valid JSON matching the schema. "
-    "Rules: ground explanations strictly in the CV metrics and visible frames; "
-    "verify the segmented ingredient matches the spoken ingredient; NEVER invent a single exact number—"
-    "always output a numeric range; list visual & CV evidence; flag any conflict between speech and video; "
+    "Rules: visually read the frames directly to verify ingredient identity, hand/utensil action, and dish state; "
+    "NEVER rely only on speech—if the video shows a different ingredient, extra scoops, or a heavy pour while "
+    "speech says 'thoda sa' or 'ek chutki', set conflicts_with_speech=true and explain why in speech_mismatch_reason; "
+    "NEVER invent a single exact number—always output a numeric range; list visual & CV evidence; "
     "if occluded, blurry, or unobservable (like smell/taste), set confidence='low' and ask a clear Hindi/English question. "
     "Never give medical or health advice."
 )
@@ -56,12 +67,18 @@ class CulinaryInsightAgent:
         self.cfg = config or load_config()
 
     def _build_bedrock_vision_agent(self, output_model: type[Any], system_prompt: str) -> Agent:
-        model = BedrockModel(
-            region_name=self.cfg.aws_region,
-            model_id=self.cfg.bedrock_vision_model_id,
-            temperature=0.1,
-            max_tokens=1800,
-        )
+        bedrock_kwargs: dict[str, Any] = {
+            "region_name": self.cfg.aws_region,
+            "model_id": self.cfg.bedrock_vision_model_id,
+            "temperature": 0.1,
+            "max_tokens": 2200,
+        }
+        if self.cfg.bedrock_guardrail_id and self.cfg.bedrock_guardrail_version:
+            bedrock_kwargs["guardrail_id"] = self.cfg.bedrock_guardrail_id
+            bedrock_kwargs["guardrail_version"] = self.cfg.bedrock_guardrail_version
+            bedrock_kwargs["guardrail_trace"] = "enabled"
+
+        model = BedrockModel(**bedrock_kwargs)
         return Agent(
             model=model,
             tools=[lookup_anchor_weights, lookup_dadi_units, lookup_reference_object],
@@ -69,6 +86,82 @@ class CulinaryInsightAgent:
             structured_output_model=output_model,
             callback_handler=None,
         )
+
+    def extract_open_ended_overview(
+        self,
+        transcript_text: str,
+        representative_frames_bytes: list[bytes],
+        filename: str = "",
+        user_title: str = "",
+        detected_objects: list[dict[str, Any]] | None = None,
+    ) -> OpenEndedRecipeExtraction | None:
+        """Open-ended multimodal extraction of ANY dish, cuisine, ingredients & utensils from frames + ASR."""
+        if self.cfg.use_mock_llm or not representative_frames_bytes:
+            return None
+
+        agent = self._build_bedrock_vision_agent(
+            OpenEndedRecipeExtraction,
+            OPEN_ENDED_EXTRACTION_PROMPT,
+        )
+        payload = {
+            "user_title": user_title,
+            "filename": filename,
+            "transcript": transcript_text,
+            "cv_detected_utensils": detected_objects or [],
+        }
+        content_blocks: list[dict[str, Any]] = [
+            {
+                "text": (
+                    "Inspect the video keyframes and transcript to extract the true dish name, "
+                    "cuisine, cooking method, ingredients, utensils, stages, and key cooking moments.\n"
+                    f"Context JSON:\n{json.dumps(payload, ensure_ascii=False)}"
+                )
+            }
+        ]
+        for idx, frame_b in enumerate(representative_frames_bytes[:4]):
+            content_blocks.append({"text": f"Sampled Video Frame #{idx + 1}:"})
+            content_blocks.append({"image": {"format": "jpeg", "source": {"bytes": frame_b}}})
+
+        result = agent(content_blocks)
+        if result.structured_output is not None:
+            return OpenEndedRecipeExtraction.model_validate(result.structured_output)
+        return OpenEndedRecipeExtraction.model_validate_json(str(result))
+
+    @staticmethod
+    def _detect_speech_vs_vision_conflict(
+        moment: DetectedMoment,
+        vol: dict[str, Any],
+        temporal: dict[str, Any],
+        pan: dict[str, Any],
+    ) -> tuple[bool, str | None]:
+        """Detect speech-vs-vision mismatches when pour physics or quantity spread contradicts speech."""
+        spoken = moment.spoken_text.lower()
+        min_g = float(vol.get("min_grams") or 0.0)
+        action_type = str(temporal.get("action_type") or "")
+        pour_s = float(temporal.get("pour_duration_s") or 0.0)
+
+        if ("chutki" in spoken or "pinch" in spoken) and (min_g >= 20.0 or action_type == "heavy_pour"):
+            return (
+                True,
+                f"Speech mentioned a pinch ('{moment.spoken_text}'), but CV tracked {action_type or 'heavy addition'} (~{min_g:g}g+)",
+            )
+        if ("thoda sa" in spoken or "drizzle" in spoken) and action_type == "heavy_pour" and pour_s >= 2.8:
+            return (
+                True,
+                f"Speech said 'thoda sa'/light drizzle, but CV tracked a {pour_s}s heavy pour stream",
+            )
+        # Flag if speech insists it's pure white salt/sugar/milk while pan shows vivid bright turmeric/spice surge
+        if (
+            any(k in spoken for k in ("namak", "salt", "cheeni", "sugar"))
+            and moment.type == "quantity"
+            and float(pan.get("browning_delta_e") or 0.0) >= 18.0
+            and float(pan.get("gloss_highlight_ratio") or 0.0) < 0.01
+        ):
+            return (
+                True,
+                "Color shift (LAB ΔE>=18) suggests vivid spice/paste addition rather than neutral crystals",
+            )
+        return False, None
 
     def analyze_moment(
         self,
@@ -191,6 +284,10 @@ class CulinaryInsightAgent:
         seg = (cv_telemetry or {}).get("segmentation", {})
         vol = (cv_telemetry or {}).get("volumetric", {})
         pan = (cv_telemetry or {}).get("pan_state", {})
+        temporal = (cv_telemetry or {}).get("temporal_action") or {}
+        det_objs = (cv_telemetry or {}).get("detected_objects") or []
+        detected_labels = ", ".join(o.get("label", "") for o in det_objs[:3] if o.get("label"))
+        audio_sound_cue = pan.get("sound_cue_detected")
         best_idx = int((cv_telemetry or {}).get("best_frame_index", min(frame_count - 1, 2)))
         best_idx = min(max(best_idx, 0), frame_count - 1)
         cv_unc = vol.get("cv_uncertainty_score")
@@ -203,7 +300,7 @@ class CulinaryInsightAgent:
                 ingredient=moment.ingredient_guess,
                 action="check",
                 gesture_analysis=GestureAnalysis(
-                    hand_or_utensil="spatula stirring across kadhai",
+                    hand_or_utensil=f"spatula stirring ({detected_labels or 'kadhai'})",
                     fill_observation="steam rising steadily; aroma/taste cannot be captured on RGB frames",
                     reference_comparison=f"pan state: {pan.get('pan_summary', 'surface simmering')}",
                 ),
@@ -218,7 +315,7 @@ class CulinaryInsightAgent:
                     description=f"Steam rising during '{moment.spoken_text}' ({pan.get('pan_summary', 'aroma/taste not observable on camera')})",
                     best_frame_index=best_idx,
                 ),
-                sound_cue="Gentle sizzle audible in kadhai" if "bhun" in spoken or "ghee" in spoken else None,
+                sound_cue=audio_sound_cue or ("Gentle sizzle audible in kadhai" if "bhun" in spoken or "ghee" in spoken else None),
                 time_cue_seconds=round(max((moment.end_ms - moment.start_ms) / 1000.0, 1.0), 1),
                 camera_blind_cue=f"Ask Dadi: {moment.camera_blind_reason or 'aroma/taste check'}",
                 confidence="low",
@@ -245,7 +342,7 @@ class CulinaryInsightAgent:
                 ingredient=moment.ingredient_guess,
                 action="check",
                 gesture_analysis=GestureAnalysis(
-                    hand_or_utensil="spatula folding ingredients evenly across pan",
+                    hand_or_utensil=f"spatula folding ingredients across {detected_labels or 'pan'}",
                     fill_observation=pan_desc,
                     reference_comparison=f"Sharpest cue frame #{best_idx} (Laplacian var={pan.get('sharpness_laplacian_var', 'n/a')})",
                 ),
@@ -260,12 +357,12 @@ class CulinaryInsightAgent:
                     description=f"Look for this: {pan_desc}",
                     best_frame_index=best_idx,
                 ),
-                sound_cue="Soft bubbling simmer",
+                sound_cue=audio_sound_cue or "Soft bubbling simmer",
                 time_cue_seconds=max(round((moment.end_ms - moment.start_ms) / 1000.0, 1), 15.0),
                 camera_blind_cue=None,
                 confidence="high",
                 evidence=[
-                    f"OpenCV LAB ΔE={pan.get('browning_delta_e', 0)}, gloss={pan.get('gloss_highlight_ratio', 0):.3f}",
+                    f"OpenCV LAB ΔE={pan.get('browning_delta_e', 0)}, gloss={pan.get('gloss_highlight_ratio', 0):.3f}, steam={pan.get('steam_haze_score', 0):.2f}",
                     f"Aligned with spoken cue '{moment.spoken_text}'",
                 ],
                 conflicts_with_speech=False,
@@ -360,6 +457,7 @@ class CulinaryInsightAgent:
             q_max = float(vol.get("max_grams", 2.0)) if vol and vol.get("max_grams") else 2.0
             unit = "g" if vol and vol.get("min_grams") else "pinch"
             equiv = str(vol.get("household_equivalent") or "1/8 to 1/4 tsp") if vol else "1/8 to 1/4 tsp"
+            conflict, mismatch_reason = CulinaryInsightAgent._detect_speech_vs_vision_conflict(moment, vol, temporal, pan)
             return VisionMomentAnalysis(
                 moment_id=moment.moment_id,
                 spoken_phrase=moment.spoken_text,
@@ -381,17 +479,18 @@ class CulinaryInsightAgent:
                     description=f"Fingertip pinch of {moment.ingredient_guess} sprinkled over kadhai",
                     best_frame_index=best_idx,
                 ),
-                sound_cue=None,
+                sound_cue=audio_sound_cue,
                 time_cue_seconds=2.0,
                 camera_blind_cue=None,
-                confidence="medium",
+                confidence="low" if conflict else "medium",
                 evidence=[
                     "Pinch aperture tracked between thumb & index fingertips",
                     str(vol.get("math_summary") or "Calibrated pinch volume 0.3–1.2 ml"),
-                ],
-                conflicts_with_speech=False,
-                needs_human=False,
-                question_for_human=None,
+                ] + ([mismatch_reason] if mismatch_reason else []),
+                conflicts_with_speech=conflict,
+                speech_mismatch_reason=mismatch_reason,
+                needs_human=conflict,
+                question_for_human=mismatch_reason if conflict else None,
                 cv_uncertainty_score=cv_unc,
                 cv_telemetry=cv_telemetry,
             )
@@ -402,15 +501,26 @@ class CulinaryInsightAgent:
                 q_max = float(vol["max_grams"])
                 equiv = str(vol.get("household_equivalent") or "1 to 3 tbsp")
                 basis = "hand_biometric" if hand.get("detected") else "reference_object"
-                conf = "medium" if (cv_unc or 0.3) <= 0.55 else "low"
+                conflict, mismatch_reason = CulinaryInsightAgent._detect_speech_vs_vision_conflict(moment, vol, temporal, pan)
+                conf = "low" if (conflict or (cv_unc or 0.3) > 0.55) else "medium"
                 return VisionMomentAnalysis(
                     moment_id=moment.moment_id,
                     spoken_phrase=moment.spoken_text,
                     ingredient=moment.ingredient_guess,
                     action="add",
                     gesture_analysis=GestureAnalysis(
-                        hand_or_utensil=f"spoon/pour tracked beside {ref_name}",
-                        fill_observation=f"segmented area {vol.get('area_cm2', 0)} cm² ({vol.get('gesture_proxy', 'pour')})",
+                        hand_or_utensil=(
+                            f"{temporal.get('action_type', 'pour').replace('_', ' ')} tracked beside "
+                            f"{detected_labels or ref_name}"
+                        ),
+                        fill_observation=(
+                            f"segmented area {vol.get('area_cm2', 0)} cm² ({vol.get('gesture_proxy', 'pour')})"
+                            + (
+                                f" · tilt {temporal.get('container_tilt_deg', 0)}°"
+                                if temporal.get("container_tilt_deg")
+                                else ""
+                            )
+                        ),
                         reference_comparison=f"calibrated via {scale.get('reference_label', ref_name)} ({scale.get('px_per_cm', 'n/a')} px/cm)",
                     ),
                     quantity=VisionQuantity(
@@ -424,20 +534,26 @@ class CulinaryInsightAgent:
                         description=f"Portion of {moment.ingredient_guess} measured via CV scale calibration",
                         best_frame_index=best_idx,
                     ),
-                    sound_cue=None,
-                    time_cue_seconds=3.0,
+                    sound_cue=audio_sound_cue,
+                    time_cue_seconds=float(temporal.get("pour_duration_s") or 3.0),
                     camera_blind_cue=None,
                     confidence=conf,  # type: ignore[arg-type]
                     evidence=[
                         f"CV scale: {scale.get('px_per_cm', 'n/a')} px/cm ({scale.get('basis', 'reference')})",
                         str(vol.get("math_summary") or "Geometric range computed from segmented ROI"),
-                    ],
-                    conflicts_with_speech=False,
+                    ]
+                    + ([str(temporal.get("motion_summary"))] if temporal.get("motion_summary") else [])
+                    + ([mismatch_reason] if mismatch_reason else []),
+                    conflicts_with_speech=conflict,
+                    speech_mismatch_reason=mismatch_reason,
                     needs_human=(conf == "low"),
                     question_for_human=(
-                        f"CV uncertainty is elevated for '{moment.spoken_text}' ({moment.ingredient_guess}). Confirm approximate grams?"
-                        if conf == "low"
-                        else None
+                        mismatch_reason
+                        or (
+                            f"CV uncertainty is elevated for '{moment.spoken_text}' ({moment.ingredient_guess}). Confirm approximate grams?"
+                            if conf == "low"
+                            else None
+                        )
                     ),
                     cv_uncertainty_score=cv_unc,
                     cv_telemetry=cv_telemetry,
@@ -555,13 +671,14 @@ class CulinaryInsightAgent:
                         cv_telemetry=cv_telemetry,
                     )
 
+        conflict, mismatch_reason = CulinaryInsightAgent._detect_speech_vs_vision_conflict(moment, vol, temporal, pan)
         return VisionMomentAnalysis(
             moment_id=moment.moment_id,
             spoken_phrase=moment.spoken_text,
             ingredient=moment.ingredient_guess,
             action="stir" if moment.type == "action" else "wait",
             gesture_analysis=GestureAnalysis(
-                hand_or_utensil="flat steel spatula stirring evenly",
+                hand_or_utensil=f"flat steel spatula stirring ({detected_labels or 'pan'})",
                 fill_observation=pan.get("pan_summary", "steady stirring across kadhai base"),
                 reference_comparison=f"pan state sharpness={pan.get('sharpness_laplacian_var', 'n/a')}",
             ),
@@ -576,14 +693,16 @@ class CulinaryInsightAgent:
                 description=f"Stirring/simmering {moment.ingredient_guess} evenly in wide kadhai",
                 best_frame_index=best_idx,
             ),
-            sound_cue=None,
+            sound_cue=audio_sound_cue,
             time_cue_seconds=max(round((moment.end_ms - moment.start_ms) / 1000.0, 1), 5.0),
             camera_blind_cue=None,
-            confidence="medium",
-            evidence=[f"Observed consistent motion across {frame_count} chronological frames"],
-            conflicts_with_speech=False,
-            needs_human=False,
-            question_for_human=None,
+            confidence="low" if conflict else "medium",
+            evidence=[f"Observed consistent motion across {frame_count} chronological frames"]
+            + ([mismatch_reason] if mismatch_reason else []),
+            conflicts_with_speech=conflict,
+            speech_mismatch_reason=mismatch_reason,
+            needs_human=conflict,
+            question_for_human=mismatch_reason if conflict else None,
             cv_uncertainty_score=cv_unc,
             cv_telemetry=cv_telemetry,
         )

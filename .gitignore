@@ -30,3 +30,4 @@ demo/assets/
 *.log
 .env
 .env.*
+!.env.example

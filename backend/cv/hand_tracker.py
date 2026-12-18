@@ -193,3 +193,156 @@ def select_peak_action_frames(
     scored.sort(key=lambda x: x[0], reverse=True)
     chosen = sorted(idx for _, idx in scored[: min(top_k, len(scored))])
     return chosen
+
+
+@dataclass
+class TemporalActionMetrics:
+    action_type: str  # "heavy_pour" | "thin_drizzle" | "scoop_drop" | "pinch_sprinkle" | "stir_saute" | "static_simmer"
+    active_pour_frames: int
+    pour_duration_s: float
+    downward_flow_ratio: float
+    lateral_stir_ratio: float
+    stream_width_px: float
+    container_tilt_deg: float
+    motion_summary: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "action_type": self.action_type,
+            "active_pour_frames": self.active_pour_frames,
+            "pour_duration_s": self.pour_duration_s,
+            "downward_flow_ratio": self.downward_flow_ratio,
+            "lateral_stir_ratio": self.lateral_stir_ratio,
+            "stream_width_px": self.stream_width_px,
+            "container_tilt_deg": self.container_tilt_deg,
+            "motion_summary": self.motion_summary,
+        }
+
+
+def compute_flow_and_temporal_action(
+    frames_bgr: list[np.ndarray],
+    hand_obs: list[HandObservation],
+    fps: float = 2.5,
+) -> tuple[list[float], TemporalActionMetrics]:
+    """Single-pass directional Farneback optical flow for magnitudes + pour/tilt physics."""
+    if len(frames_bgr) < 2:
+        return [0.0 for _ in frames_bgr], TemporalActionMetrics(
+            action_type="static_simmer",
+            active_pour_frames=0,
+            pour_duration_s=0.0,
+            downward_flow_ratio=0.0,
+            lateral_stir_ratio=0.0,
+            stream_width_px=0.0,
+            container_tilt_deg=0.0,
+            motion_summary="Single frame only; temporal pour/stir motion unavailable.",
+        )
+
+    orig_h, orig_w = frames_bgr[0].shape[:2]
+    target_w = min(orig_w, 320)
+    flow_scale = orig_w / max(float(target_w), 1.0)
+    target_h = max(24, int(round(orig_h / flow_scale)))
+
+    def _prep_gray(img: np.ndarray) -> np.ndarray:
+        g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        if g.shape[1] != target_w or g.shape[0] != target_h:
+            g = cv2.resize(g, (target_w, target_h), interpolation=cv2.INTER_AREA)
+        return g
+
+    prev_gray = _prep_gray(frames_bgr[0])
+    mags = [0.0]
+    downward_scores: list[float] = []
+    lateral_scores: list[float] = []
+    stream_widths: list[float] = []
+    active_pour_frames = 0
+
+    for idx in range(1, len(frames_bgr)):
+        gray = _prep_gray(frames_bgr[idx])
+        flow = cv2.calcOpticalFlowFarneback(
+            prev_gray, gray, None, 0.5, 3, 15, 3, 5, 1.2, 0
+        )
+        fx, fy = flow[..., 0] * flow_scale, flow[..., 1] * flow_scale
+        mag, _ = cv2.cartToPolar(fx, fy)
+        mags.append(round(float(np.mean(mag)), 3))
+        active = mag > 0.45
+
+        if np.any(active):
+            down_mask = active & (fy > 0.35) & (fy > np.abs(fx) * 0.85)
+            lat_mask = active & (np.abs(fx) > np.abs(fy) * 1.15)
+            down_frac = float(np.count_nonzero(down_mask)) / float(np.count_nonzero(active))
+            lat_frac = float(np.count_nonzero(lat_mask)) / float(np.count_nonzero(active))
+            downward_scores.append(down_frac)
+            lateral_scores.append(lat_frac)
+
+            if down_frac >= 0.25 and float(np.mean(mag[active])) >= 0.55:
+                active_pour_frames += 1
+                ys, xs = np.where(down_mask)
+                if len(xs) >= 4:
+                    p10, p90 = np.percentile(xs, [10, 90])
+                    stream_widths.append(max(2.0, float(p90 - p10) * flow_scale))
+        else:
+            downward_scores.append(0.0)
+            lateral_scores.append(0.0)
+        prev_gray = gray
+
+    avg_down = round(float(np.mean(downward_scores)) if downward_scores else 0.0, 3)
+    avg_lat = round(float(np.mean(lateral_scores)) if lateral_scores else 0.0, 3)
+    median_stream_px = round(float(np.median(stream_widths)) if stream_widths else 0.0, 2)
+    pour_dur_s = round(active_pour_frames / max(fps, 1.0), 2)
+
+    tilt_angles: list[float] = []
+    for obs in hand_obs:
+        if obs.detected and len(obs.landmarks_px) >= 18:
+            wx, wy = obs.landmarks_px[WRIST]
+            mx = (obs.landmarks_px[INDEX_MCP][0] + obs.landmarks_px[PINKY_MCP][0]) / 2.0
+            my = (obs.landmarks_px[INDEX_MCP][1] + obs.landmarks_px[PINKY_MCP][1]) / 2.0
+            dx, dy = abs(mx - wx), max(1.0, abs(wy - my))
+            tilt_angles.append(min(88.0, math.degrees(math.atan2(dx, dy))))
+
+    if tilt_angles:
+        tilt_deg = round(max(tilt_angles), 1)
+    elif active_pour_frames > 0:
+        tilt_deg = round(min(72.0, 24.0 + (median_stream_px / max(orig_w, 1)) * 180.0 + avg_down * 18.0), 1)
+    else:
+        tilt_deg = 0.0
+
+    max_flow = max(mags) if mags else 0.0
+    detected_hands = [o for o in hand_obs if o.detected]
+    if avg_lat > max(avg_down * 1.3, 0.38) and max_flow >= 0.7:
+        action_type = "stir_saute"
+    elif active_pour_frames >= 2:
+        if (median_stream_px <= orig_w * 0.085 and tilt_deg < 44.0) or pour_dur_s <= 1.8:
+            action_type = "thin_drizzle"
+        else:
+            action_type = "heavy_pour"
+    elif detected_hands and any(o.pinch_aperture_px <= max(o.palm_width_px * 0.35, 18.0) for o in detected_hands):
+        action_type = "pinch_sprinkle"
+    elif max_flow >= 0.65:
+        action_type = "scoop_drop"
+    else:
+        action_type = "static_simmer"
+
+    summary = (
+        f"{action_type.replace('_', ' ')} | active pour {pour_dur_s}s ({active_pour_frames} frames) | "
+        f"tilt {tilt_deg}° | stream {median_stream_px}px | down={avg_down:.2f} lat={avg_lat:.2f}"
+    )
+    return mags, TemporalActionMetrics(
+        action_type=action_type,
+        active_pour_frames=active_pour_frames,
+        pour_duration_s=pour_dur_s,
+        downward_flow_ratio=avg_down,
+        lateral_stir_ratio=avg_lat,
+        stream_width_px=median_stream_px,
+        container_tilt_deg=tilt_deg,
+        motion_summary=summary,
+    )
+
+
+def analyze_temporal_action_and_pour(
+    frames_bgr: list[np.ndarray],
+    hand_obs: list[HandObservation],
+    flow_mags: list[float],
+    fps: float = 2.5,
+) -> TemporalActionMetrics:
+    """Track directional optical flow, stream width, and wrist/container tilt across consecutive frames."""
+    _, metrics = compute_flow_and_temporal_action(frames_bgr, hand_obs, fps=fps)
+    return metrics
