@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,7 @@ from backend.lambdas.moment_detector import (
     detect_moments_from_transcript,
 )
 from backend.shared.calibration import resolve_calibrated_quantity
+from backend.shared.classifier import classify_recipe
 from backend.shared.config import AppConfig
 from backend.shared.schemas import (
     AnchorWeight,
@@ -75,98 +77,44 @@ def _set_stage(
     store.update_recipe(recipe_id, updates)
 
 
-def build_dish_aware_fallback_transcript(
-    duration_ms: int,
-    user_title: str = "",
-    filename: str = "",
-) -> dict[str, Any]:
-    """Build a dish-aware fallback Hinglish transcript only when uploaded video has silent/unintelligible audio."""
-    dur_s = max(duration_ms / 1000.0, 6.0)
-    hint = f"{user_title} {filename}".lower()
-
-    if re.search(r"(pav|pau|pao|bhaji|bhajji|bajji)", hint):
-        template_words = [
-            ("tawa", 0.04), ("garam", 0.07), ("thoda", 0.10), ("sa", 0.13), ("makkhan", 0.16), ("dalo", 0.19),
-            ("ek", 0.27), ("mutthi", 0.30), ("pyaaz", 0.33), ("bhuno", 0.36),
-            ("jab", 0.44), ("tak", 0.47), ("golden", 0.50), ("brown", 0.53),
-            ("ab", 0.60), ("tamatar", 0.63), ("aloo", 0.66), ("matar", 0.69), ("mash", 0.72), ("karo", 0.75),
-            ("thoda", 0.80), ("sa", 0.83), ("masala", 0.86), ("namak", 0.89), ("dalo", 0.92),
-            ("dhania", 0.95), ("pav", 0.97), ("seko", 0.99),
-        ]
-    elif re.search(r"(dal|tadka)", hint):
-        template_words = [
-            ("thoda", 0.05), ("sa", 0.09), ("ghee", 0.13), ("dalo", 0.17),
-            ("chutki", 0.26), ("bhar", 0.30), ("jeera", 0.34), ("tadka", 0.38),
-            ("ek", 0.48), ("mutthi", 0.52), ("pyaaz", 0.56), ("bhuno", 0.60),
-            ("jab", 0.70), ("tak", 0.74), ("golden", 0.78), ("brown", 0.82),
-            ("dal", 0.89), ("namak", 0.93), ("pakao", 0.97),
-        ]
-    elif re.search(r"(paneer|bhurji)", hint):
-        template_words = [
-            ("thoda", 0.06), ("sa", 0.10), ("tel", 0.14), ("dalo", 0.18),
-            ("ek", 0.28), ("mutthi", 0.32), ("pyaaz", 0.36), ("bhuno", 0.40),
-            ("thoda", 0.52), ("sa", 0.56), ("haldi", 0.60), ("namak", 0.64), ("dalo", 0.68),
-            ("paneer", 0.78), ("milao", 0.83), ("dhania", 0.92),
-        ]
-    elif re.search(r"(gajar|halwa)", hint):
-        template_words = [
-            ("ab", 0.04), ("thoda", 0.07), ("sa", 0.10), ("ghee", 0.13), ("dalo", 0.16),
-            ("aur", 0.24), ("kaddukas", 0.27), ("gajar", 0.30), ("bhuno", 0.33),
-            ("jab", 0.42), ("tak", 0.45), ("rang", 0.48), ("badal", 0.51), ("jaye", 0.54),
-            ("aur", 0.57), ("khushboo", 0.60), ("aaye", 0.63),
-            ("ek", 0.72), ("mutthi", 0.75), ("cheeni", 0.78), ("daal", 0.81), ("do", 0.84),
-            ("jab", 0.88), ("tak", 0.90), ("ghee", 0.93), ("alag", 0.95), ("ho", 0.97), ("jaye", 0.99),
-        ]
-    else:
-        # Generic Indian kitchen cooking cues (no dish-specific hallucination)
-        template_words = [
-            ("thoda", 0.06), ("sa", 0.10), ("tel", 0.14), ("dalo", 0.18),
-            ("ek", 0.32), ("mutthi", 0.36), ("pyaaz", 0.40), ("bhuno", 0.44),
-            ("thoda", 0.58), ("sa", 0.62), ("namak", 0.66), ("masala", 0.70), ("milao", 0.74),
-            ("jab", 0.86), ("tak", 0.90), ("rang", 0.94), ("badal", 0.97), ("jaye", 0.99),
-        ]
-
-    items = []
-    for word, frac in template_words:
-        start_s = max(0.1, min(dur_s - 0.3, dur_s * frac))
-        end_s = min(dur_s - 0.05, start_s + max(0.12, dur_s * 0.015))
-        items.append(
-            {
-                "type": "pronunciation",
-                "start_time": f"{start_s:.2f}",
-                "end_time": f"{end_s:.2f}",
-                "alternatives": [{"confidence": "0.90", "content": word}],
-            }
-        )
+def build_empty_transcript() -> dict[str, Any]:
+    """Return an empty transcript when the video has no speech so visual-only moments are used without inventing words."""
     return {
-        "jobName": "local-dish-aware-fallback",
+        "jobName": "visual-only-no-speech",
         "results": {
-            "transcripts": [{"transcript": " ".join(w for w, _ in template_words)}],
-            "items": items,
+            "transcripts": [{"transcript": ""}],
+            "items": [],
         },
     }
 
 
 def _fallback_visual_moments(recipe_id: str, duration_ms: int, full_text: str) -> list[DetectedMoment]:
-    """Ensure even casual/non-keyword speech videos still receive visual CV pan-stage analysis."""
+    """Slice silent/non-keyword videos into fine-grained windows for visual CV analysis."""
     dur = max(duration_ms, 3000)
-    slices = [
-        ("m_001", int(dur * 0.12), int(dur * 0.25), "Early prep & pan heating", "action"),
-        ("m_002", int(dur * 0.45), int(dur * 0.58), "Mid-cook ingredient mixing", "quantity"),
-        ("m_003", int(dur * 0.78), int(dur * 0.92), "Final texture & browning check", "visual_cue"),
-    ]
-    return [
-        DetectedMoment(
-            moment_id=mid,
-            recipe_id=recipe_id,
-            start_ms=s,
-            end_ms=e,
-            spoken_text=full_text[:90] or label,
-            ingredient_guess="pan mixture",
-            type=mtype,  # type: ignore[arg-type]
+    num_slices = max(4, min(8, dur // 10_000 or 4))
+    step = dur // num_slices
+    out: list[DetectedMoment] = []
+    for i in range(num_slices):
+        s = i * step
+        e = dur if i == num_slices - 1 else (i + 1) * step
+        mtype = "action" if i == 0 else ("visual_cue" if i == num_slices - 1 else "quantity")
+        label = (
+            "Early prep & heating"
+            if i == 0
+            else ("Final texture & finish check" if i == num_slices - 1 else f"Cooking stage {i + 1}")
         )
-        for mid, s, e, label, mtype in slices
-    ]
+        out.append(
+            DetectedMoment(
+                moment_id=f"m_{i + 1:03d}",
+                recipe_id=recipe_id,
+                start_ms=s,
+                end_ms=e,
+                spoken_text=full_text[:90] or label,
+                ingredient_guess="pan mixture",
+                type=mtype,  # type: ignore[arg-type]
+            )
+        )
+    return out
 
 
 def run_local_pipeline_until_gate(
@@ -221,10 +169,12 @@ def run_local_pipeline_until_gate(
             if asr_json is not None:
                 asr_mode = f"whisper ({asr_json.get('detected_language', 'multi')})"
             else:
-                asr_mode = "silent-video fallback" if not has_audio else "silent-audio fallback"
-                asr_json = build_dish_aware_fallback_transcript(
-                    meta["duration_ms"], user_title=user_title, filename=filename
+                asr_mode = (
+                    "visual-only (silent video)"
+                    if not has_audio
+                    else "visual-only (no speech / Whisper unavailable)"
                 )
+                asr_json = build_empty_transcript()
 
         if stage_delay_s:
             time.sleep(stage_delay_s)
@@ -247,9 +197,22 @@ def run_local_pipeline_until_gate(
             filename=filename,
             user_title=user_title,
         )
+        classification = classify_recipe(
+            title=summary.dish_name,
+            transcript=summary.full_transcript,
+            ingredients=summary.ingredients_mentioned,
+            cooking_method=summary.cooking_method,
+            moments_count=len(moments),
+            video_duration_ms=meta["duration_ms"],
+            existing=recipe_meta.get("classification"),
+        )
         store.update_recipe(
             recipe_id,
-            {"extraction_summary": summary.model_dump(), "title": summary.dish_name},
+            {
+                "extraction_summary": summary.model_dump(),
+                "title": summary.dish_name,
+                "classification": classification,
+            },
         )
         _set_stage(
             store, recipe_id, stages, "DETECT_MOMENTS", "done",
@@ -260,10 +223,11 @@ def run_local_pipeline_until_gate(
 
         _set_stage(
             store, recipe_id, stages, "EXTRACT_FRAMES", "running",
-            f"Cutting dense frames & 6s clips across {len(moments)} moments..."
+            f"Cutting dense frames & 6s clips in parallel across {len(moments)} moments..."
         )
         extracted_frames_by_id: dict[str, list[bytes]] = {}
-        for m in moments:
+
+        def _extract_one(m: DetectedMoment) -> tuple[str, list[bytes]]:
             mdir = recipe_dir / "moments" / m.moment_id
             extracted = extract_moment_keyframes_and_clip(
                 video_path=video_path,
@@ -271,7 +235,7 @@ def run_local_pipeline_until_gate(
                 start_ms=m.start_ms,
                 end_ms=m.end_ms,
                 duration_ms=meta["duration_ms"],
-                num_frames=6,
+                num_frames=10,
                 include_before_after=(m.type == "visual_cue"),
             )
             m.keyframe_keys = [
@@ -282,7 +246,11 @@ def run_local_pipeline_until_gate(
             if extracted["before_path"]:
                 m.before_frame_key = m.keyframe_keys[0]
                 m.after_frame_key = m.keyframe_keys[-1]
-            extracted_frames_by_id[m.moment_id] = [fp.read_bytes() for fp in extracted["frame_paths"]]
+            return m.moment_id, [fp.read_bytes() for fp in extracted["frame_paths"]]
+
+        with ThreadPoolExecutor(max_workers=min(4, max(1, len(moments)))) as pool:
+            for mid, fbytes in pool.map(_extract_one, moments):
+                extracted_frames_by_id[mid] = fbytes
         _set_stage(
             store, recipe_id, stages, "EXTRACT_FRAMES", "done",
             f"Extracted {sum(len(v) for v in extracted_frames_by_id.values())} keyframes & {len(moments)} clips"
@@ -292,7 +260,7 @@ def run_local_pipeline_until_gate(
 
         _set_stage(
             store, recipe_id, stages, "VISION_READ", "running",
-            "Running MediaPipe, OpenCV segmentation & volume math..."
+            "Running parallel MediaPipe, OpenCV segmentation & Vision analysis..."
         )
         recipe_meta = store.get_recipe(recipe_id) or {}
         family_id = recipe_meta.get("owner_id", "default_family")
@@ -307,7 +275,7 @@ def run_local_pipeline_until_gate(
         vision_agent = CulinaryInsightAgent(config=cfg)
         needs_human_ids: list[str] = []
 
-        for idx, m in enumerate(moments, start=1):
+        def _analyze_one(m: DetectedMoment) -> tuple[DetectedMoment, dict[str, Any], VisionMomentAnalysis, MomentGateResult, Any]:
             frames_bytes = extracted_frames_by_id[m.moment_id]
             cv_tel = run_cv_pipeline_on_frames(
                 frames_bytes=frames_bytes,
@@ -341,6 +309,12 @@ def run_local_pipeline_until_gate(
                 anchor_weights=anchor_models,
                 dadi_units=dadi_models,
             )
+            return m, cv_dict, vision, gate, calibrated
+
+        with ThreadPoolExecutor(max_workers=min(4, max(1, len(moments)))) as pool:
+            analyzed_results = list(pool.map(_analyze_one, moments))
+
+        for idx, (m, cv_dict, vision, gate, calibrated) in enumerate(analyzed_results, start=1):
             if gate.status == "NEEDS_HUMAN":
                 needs_human_ids.append(m.moment_id)
 

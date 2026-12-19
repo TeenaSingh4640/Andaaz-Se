@@ -1,0 +1,13 @@
+venv/
+.venv/
+.tools-venv/
+.tools/
+frontend/
+node_modules/
+.local_media/
+.aws-sam/
+.git/
+.pytest_cache/
+**/__pycache__/
+*.pyc
+tests/

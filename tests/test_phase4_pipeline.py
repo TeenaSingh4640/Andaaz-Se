@@ -491,7 +491,7 @@ def test_background_pipeline_exposes_live_stages(tmp_path: Path, monkeypatch):
     assert len(start_res.json()["stages"]) == 8
 
     final_status = None
-    for _ in range(40):
+    for _ in range(120):
         st = client.get(f"/recipes/{recipe_id}", headers=owner_headers).json()
         final_status = st["status"]
         if final_status in {"PUBLISHED", "FAILED"}:

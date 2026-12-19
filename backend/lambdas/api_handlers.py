@@ -123,6 +123,18 @@ class DadiUnitBody(BaseModel):
     notes: str | None = None
 
 
+class OrganizeRecipeBody(BaseModel):
+    dish_type: str | None = None  # "sweet" | "savory"
+    cooking_time_bucket: str | None = None
+    estimated_cook_minutes: int | None = None
+    folder: str | None = None
+    custom_folder: str | None = None
+
+
+class CreateFolderBody(BaseModel):
+    name: str
+
+
 class AndaazSeService:
     """Shared service layer invoked identically by API Gateway Lambdas and FastAPI dev server."""
 
@@ -358,6 +370,7 @@ class AndaazSeService:
             "error": rec.get("error"),
             "stages": rec.get("stages", []),
             "extraction_summary": rec.get("extraction_summary"),
+            "classification": rec.get("classification"),
             "pending_moment_ids": rec.get("pending_moment_ids", []),
             "moments": moments if can_view_video else [],
             "signed_urls": signed_urls,
@@ -600,6 +613,101 @@ class AndaazSeService:
             "deleted_s3_objects": deleted_s3_count,
         }
 
+    def list_recipes(self, principal: AuthPrincipal) -> dict[str, Any]:
+        if not principal.authenticated:
+            raise PermissionError("Authentication required to list family recipes")
+        rows = self.store.list_recipes(owner_id=principal.principal_id)
+        saved_folders = self.store.get_custom_folders(principal.principal_id)
+        recipes_out = []
+        folder_set = list(saved_folders)
+        for r in rows:
+            cls = r.get("classification") or {}
+            cf = cls.get("custom_folder")
+            if cf and cf not in folder_set:
+                folder_set.append(cf)
+            pub = r.get("published_recipe") or {}
+            recipes_out.append(
+                {
+                    "recipe_id": r["recipe_id"],
+                    "title": r.get("title", "Home Cooking Recipe"),
+                    "subtitle": pub.get("subtitle") or "",
+                    "status": r.get("status", "UNKNOWN"),
+                    "is_published": bool(r.get("is_published", False)),
+                    "steps_count": len(pub.get("steps", [])),
+                    "ingredients_count": len(pub.get("ingredients", [])),
+                    "created_at": r.get("created_at", ""),
+                    "updated_at": r.get("updated_at", ""),
+                    "classification": cls or None,
+                    "extraction_summary": r.get("extraction_summary"),
+                }
+            )
+        return {"recipes": recipes_out, "custom_folders": folder_set}
+
+    def organize_recipe(
+        self,
+        principal: AuthPrincipal,
+        recipe_id: str,
+        body: OrganizeRecipeBody,
+    ) -> dict[str, Any]:
+        rec = self.store.get_recipe(recipe_id)
+        if not rec:
+            raise KeyError(f"Recipe {recipe_id} not found")
+        _enforce(
+            principal,
+            "OrganizeRecipe",
+            "Recipe",
+            recipe_id,
+            {
+                "is_demo": bool(rec.get("is_demo", False)),
+                "is_published": bool(rec.get("is_published", False)),
+                "owner_id": rec["owner_id"],
+            },
+        )
+        cls = dict(rec.get("classification") or {})
+        if body.dish_type in ("sweet", "savory"):
+            cls["dish_type"] = body.dish_type
+        if body.cooking_time_bucket:
+            cls["cooking_time_bucket"] = body.cooking_time_bucket
+        if body.estimated_cook_minutes is not None:
+            cls["estimated_cook_minutes"] = max(1, int(body.estimated_cook_minutes))
+
+        if body.custom_folder is not None:
+            cleaned = body.custom_folder.strip()
+            cls["custom_folder"] = cleaned or None
+            if cleaned:
+                cls["folder"] = cleaned
+                existing_folders = self.store.get_custom_folders(principal.principal_id)
+                if cleaned not in existing_folders:
+                    self.store.save_custom_folders(
+                        principal.principal_id, [*existing_folders, cleaned]
+                    )
+        if body.folder is not None and body.folder.strip():
+            cls["folder"] = body.folder.strip()
+        elif not cls.get("custom_folder"):
+            dish_label = "Sweet" if cls.get("dish_type") == "sweet" else "Savory"
+            bucket = cls.get("cooking_time_bucket") or "Medium (15-30 min)"
+            cls["folder"] = f"{dish_label} · {bucket}"
+
+        cls["user_overridden"] = True
+        self.store.update_recipe(recipe_id, {"classification": cls})
+        return {"recipe_id": recipe_id, "classification": cls}
+
+    def create_custom_folder(
+        self,
+        principal: AuthPrincipal,
+        body: CreateFolderBody,
+    ) -> dict[str, Any]:
+        if not principal.authenticated:
+            raise PermissionError("Authentication required to create custom folders")
+        name = body.name.strip()
+        if not name:
+            raise ValueError("Folder name cannot be empty")
+        existing = self.store.get_custom_folders(principal.principal_id)
+        if name not in existing:
+            existing.append(name)
+            self.store.save_custom_folders(principal.principal_id, existing)
+        return {"custom_folders": existing}
+
 
 def create_app(store: RecipeStore | None = None, config: AppConfig | None = None) -> FastAPI:
     """Create FastAPI app for local development and tests."""
@@ -749,6 +857,36 @@ def create_app(store: RecipeStore | None = None, config: AppConfig | None = None
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/recipes")
+    def list_recipes(request: Request) -> dict[str, Any]:
+        principal = extract_principal_from_headers(dict(request.headers))
+        try:
+            return svc.list_recipes(principal)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+    @app.patch("/recipes/{recipe_id}/organize")
+    def organize_recipe(
+        recipe_id: str, body: OrganizeRecipeBody, request: Request
+    ) -> dict[str, Any]:
+        principal = extract_principal_from_headers(dict(request.headers))
+        try:
+            return svc.organize_recipe(principal, recipe_id, body)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/folders")
+    def create_folder(body: CreateFolderBody, request: Request) -> dict[str, Any]:
+        principal = extract_principal_from_headers(dict(request.headers))
+        try:
+            return svc.create_custom_folder(principal, body)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     return app
 

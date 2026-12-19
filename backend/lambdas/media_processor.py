@@ -13,7 +13,7 @@ from backend.shared.aws_clients import make_boto_client
 from backend.shared.config import load_config
 from backend.shared.store import RecipeStore, get_store
 
-MAX_VIDEO_DURATION_MS = 180_000
+MAX_VIDEO_DURATION_MS = 3_600_000  # 60 minutes (supports long 20+ min cooking videos)
 
 
 def resolve_ffmpeg_bin(tool_name: str = "ffmpeg") -> str:
@@ -30,8 +30,8 @@ def resolve_ffmpeg_bin(tool_name: str = "ffmpeg") -> str:
     return tool_name
 
 
-def probe_video_metadata(video_path: Path) -> dict[str, Any]:
-    """Run ffprobe to extract duration_ms, fps, and resolution."""
+def probe_video_metadata(video_path: Path | str) -> dict[str, Any]:
+    """Run ffprobe on a local path or S3 presigned URL to extract duration_ms, fps, and resolution."""
     cmd = [
         resolve_ffmpeg_bin("ffprobe"),
         "-v",
@@ -42,7 +42,7 @@ def probe_video_metadata(video_path: Path) -> dict[str, Any]:
         "-show_streams",
         str(video_path),
     ]
-    out = subprocess.check_output(cmd, text=True)
+    out = subprocess.check_output(cmd, encoding="utf-8", errors="replace")
     data = json.loads(out)
     video_stream = next(
         (s for s in data.get("streams", []) if s.get("codec_type") == "video"),
@@ -61,7 +61,7 @@ def probe_video_metadata(video_path: Path) -> dict[str, Any]:
     }
 
 
-def has_audio_stream(video_path: Path) -> bool:
+def has_audio_stream(video_path: Path | str) -> bool:
     """Return True if the video container includes at least one audio stream."""
     cmd = [
         resolve_ffmpeg_bin("ffprobe"),
@@ -75,11 +75,11 @@ def has_audio_stream(video_path: Path) -> bool:
         "json",
         str(video_path),
     ]
-    out = subprocess.check_output(cmd, text=True)
+    out = subprocess.check_output(cmd, encoding="utf-8", errors="replace")
     return bool(json.loads(out).get("streams"))
 
 
-def extract_audio_wav(video_path: Path, output_audio_path: Path) -> bool:
+def extract_audio_wav(video_path: Path | str, output_audio_path: Path) -> bool:
     """Extract 16kHz mono WAV audio; return False (and write 0.5s silent WAV) when video has no audio track."""
     if not has_audio_stream(video_path):
         silent_cmd = [
@@ -117,25 +117,26 @@ def extract_audio_wav(video_path: Path, output_audio_path: Path) -> bool:
 
 
 def extract_moment_keyframes_and_clip(
-    video_path: Path,
+    video_path: Path | str,
     out_dir: Path,
     start_ms: int,
     end_ms: int,
     duration_ms: int,
-    num_frames: int = 6,
+    num_frames: int = 10,
     include_before_after: bool = False,
+    pad_seconds: float = 1.5,
 ) -> dict[str, Any]:
-    """Extract dense sequential keyframes across [start-3s, end+3s] plus a 6-second reference clip."""
+    """Extract dense sequential keyframes across [start-pad, end+pad] plus a reference clip."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    num_frames = max(4, min(8, num_frames))
+    num_frames = max(4, min(12, num_frames))
 
-    win_start_s = max(0.0, (start_ms / 1000.0) - 3.0)
+    win_start_s = max(0.0, (start_ms / 1000.0) - pad_seconds)
     max_s = (
         max(0.1, (duration_ms / 1000.0) - 0.15)
         if duration_ms > 0
-        else (end_ms / 1000.0) + 3.0
+        else (end_ms / 1000.0) + pad_seconds
     )
-    win_end_s = min(max_s, (end_ms / 1000.0) + 3.0)
+    win_end_s = min(max_s, (end_ms / 1000.0) + pad_seconds)
     if win_end_s <= win_start_s:
         win_end_s = min(max_s, win_start_s + 0.5)
 
@@ -200,12 +201,28 @@ def extract_moment_keyframes_and_clip(
     return result
 
 
+def _resolve_s3_video_input(s3: Any, bucket: str, video_key: str, fallback_path: Path) -> str | Path:
+    """Prefer S3 presigned URL for HTTP range-seeking; fall back to local download if needed."""
+    try:
+        url = s3.generate_presigned_url(
+            "get_object",
+            Params={"Bucket": bucket, "Key": video_key},
+            ExpiresIn=900,
+        )
+        if isinstance(url, str) and url.startswith("http"):
+            return url
+    except Exception:
+        pass
+    s3.download_file(bucket, video_key, str(fallback_path))
+    return fallback_path
+
+
 def prepare_handler(
     event: dict[str, Any],
     context: Any = None,
     store: RecipeStore | None = None,
 ) -> dict[str, Any]:
-    """Step Functions PREPARE handler: downloads video from S3, probes metadata, uploads audio."""
+    """Step Functions PREPARE handler: probes video via S3 range-seek, extracts & uploads 16kHz WAV."""
     cfg = load_config()
     recipe_id = event["recipe_id"]
     video_key = event["video_key"]
@@ -213,11 +230,17 @@ def prepare_handler(
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
-        video_path = tmp_dir / "input.mp4"
+        fallback_video = tmp_dir / "input.mp4"
         audio_path = tmp_dir / "audio.wav"
-        s3.download_file(cfg.s3_bucket, video_key, str(video_path))
-        meta = probe_video_metadata(video_path)
-        extract_audio_wav(video_path, audio_path)
+        video_src = _resolve_s3_video_input(s3, cfg.s3_bucket, video_key, fallback_video)
+        try:
+            meta = probe_video_metadata(video_src)
+            extract_audio_wav(video_src, audio_path)
+        except Exception:
+            if not fallback_video.exists():
+                s3.download_file(cfg.s3_bucket, video_key, str(fallback_video))
+            meta = probe_video_metadata(fallback_video)
+            extract_audio_wav(fallback_video, audio_path)
         audio_key = f"recipes/{recipe_id}/audio.wav"
         s3.upload_file(str(audio_path), cfg.s3_bucket, audio_key)
 
@@ -238,33 +261,50 @@ def extract_frames_handler(
     context: Any = None,
     store: RecipeStore | None = None,
 ) -> dict[str, Any]:
-    """Step Functions EXTRACT_FRAMES handler: extracts 4-6 keyframes + 6s clip per moment."""
+    """Step Functions EXTRACT_FRAMES handler (supports single-moment Distributed Map or batch mode)."""
     cfg = load_config()
     recipe_id = event["recipe_id"]
-    video_key = event["video_key"]
-    duration_ms = int(event.get("video_metadata", {}).get("duration_ms", 0))
-    moments = event.get("moments", [])
-    s3 = make_boto_client("s3", cfg)
     active_store = get_store(store)
+    recipe_doc = active_store.get_recipe(recipe_id) or {}
+    video_key = event.get("video_key") or recipe_doc.get("video_key", "")
+    duration_ms = int(
+        (event.get("video_metadata") or recipe_doc.get("video_metadata") or {}).get("duration_ms", 0)
+    )
+    single_moment = event.get("moment")
+    moments = [single_moment] if single_moment else event.get("moments", [])
+    s3 = make_boto_client("s3", cfg)
 
     enriched_moments: list[dict[str, Any]] = []
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
-        video_path = tmp_dir / "input.mp4"
-        s3.download_file(cfg.s3_bucket, video_key, str(video_path))
+        fallback_video = tmp_dir / "input.mp4"
+        video_src = _resolve_s3_video_input(s3, cfg.s3_bucket, video_key, fallback_video)
 
         for m in moments:
             mid = m["moment_id"]
             moment_dir = tmp_dir / mid
-            media = extract_moment_keyframes_and_clip(
-                video_path=video_path,
-                out_dir=moment_dir,
-                start_ms=int(m["start_ms"]),
-                end_ms=int(m["end_ms"]),
-                duration_ms=duration_ms,
-                num_frames=5,
-                include_before_after=(m.get("type") == "visual_cue"),
-            )
+            try:
+                media = extract_moment_keyframes_and_clip(
+                    video_path=video_src,
+                    out_dir=moment_dir,
+                    start_ms=int(m["start_ms"]),
+                    end_ms=int(m["end_ms"]),
+                    duration_ms=duration_ms,
+                    num_frames=10,
+                    include_before_after=(m.get("type") == "visual_cue"),
+                )
+            except Exception:
+                if not fallback_video.exists():
+                    s3.download_file(cfg.s3_bucket, video_key, str(fallback_video))
+                media = extract_moment_keyframes_and_clip(
+                    video_path=fallback_video,
+                    out_dir=moment_dir,
+                    start_ms=int(m["start_ms"]),
+                    end_ms=int(m["end_ms"]),
+                    duration_ms=duration_ms,
+                    num_frames=10,
+                    include_before_after=(m.get("type") == "visual_cue"),
+                )
             keyframe_keys: list[str] = []
             for fp in media["frame_paths"]:
                 key = f"recipes/{recipe_id}/moments/{mid}/{fp.name}"
@@ -284,6 +324,11 @@ def extract_frames_handler(
             active_store.save_moment(updated)
             enriched_moments.append(updated)
 
+    if single_moment:
+        return {
+            "recipe_id": recipe_id,
+            "moment": enriched_moments[0],
+        }
     return {
         "recipe_id": recipe_id,
         "moments": enriched_moments,

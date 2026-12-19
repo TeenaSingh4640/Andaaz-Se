@@ -257,7 +257,7 @@ class CulinaryInsightAgent:
                     basis="relative",
                 ),
                 visual_cue=VisualCue(
-                    description=f"Look for this: {pan_desc}",
+                    description=pan_desc,
                     best_frame_index=best_idx,
                 ),
                 sound_cue="Soft bubbling simmer",
@@ -555,14 +555,66 @@ class CulinaryInsightAgent:
                         cv_telemetry=cv_telemetry,
                     )
 
+        is_add_action = moment.type in {"action", "quantity"} and (
+            any(
+                v in spoken
+                for v in ("add", "pour", "put", "melt", "sprinkle", "dalo", "daal", "garnish")
+            )
+            or moment.ingredient_guess != "pan mixture"
+        )
+        if is_add_action and moment.ingredient_guess != "pan mixture":
+            q_min = float(vol.get("min_grams") or 15.0)
+            q_max = float(vol.get("max_grams") or max(q_min * 1.5, 30.0))
+            equiv = str(vol.get("household_equivalent") or "1 to 2 tbsp")
+            basis = (
+                "hand_biometric"
+                if hand.get("detected")
+                else ("utensil_anchor" if scale.get("basis") == "utensil_anchor" else "relative")
+            )
+            return VisionMomentAnalysis(
+                moment_id=moment.moment_id,
+                spoken_phrase=moment.spoken_text,
+                ingredient=moment.ingredient_guess,
+                action="add",
+                gesture_analysis=GestureAnalysis(
+                    hand_or_utensil="hand/utensil adding ingredient to pan",
+                    fill_observation=f"detected addition of {moment.ingredient_guess} across frames",
+                    reference_comparison=f"scale={scale.get('basis', 'relative')}",
+                ),
+                quantity=VisionQuantity(
+                    min=round(q_min, 1),
+                    max=round(q_max, 1),
+                    unit="g",
+                    approx_household_equivalent=equiv,
+                    basis=basis,  # type: ignore[arg-type]
+                ),
+                visual_cue=VisualCue(
+                    description=f"Add {moment.ingredient_guess} into the pan",
+                    best_frame_index=best_idx,
+                ),
+                sound_cue=None,
+                time_cue_seconds=max(round((moment.end_ms - moment.start_ms) / 1000.0, 1), 3.0),
+                camera_blind_cue=None,
+                confidence="medium",
+                evidence=[
+                    f"Extracted ingredient '{moment.ingredient_guess}' from '{moment.spoken_text}'",
+                    str(vol.get("math_summary") or f"Observed addition across {frame_count} frames"),
+                ],
+                conflicts_with_speech=False,
+                needs_human=False,
+                question_for_human=None,
+                cv_uncertainty_score=cv_unc,
+                cv_telemetry=cv_telemetry,
+            )
+
         return VisionMomentAnalysis(
             moment_id=moment.moment_id,
             spoken_phrase=moment.spoken_text,
             ingredient=moment.ingredient_guess,
             action="stir" if moment.type == "action" else "wait",
             gesture_analysis=GestureAnalysis(
-                hand_or_utensil="flat steel spatula stirring evenly",
-                fill_observation=pan.get("pan_summary", "steady stirring across kadhai base"),
+                hand_or_utensil="spatula/spoon stirring evenly",
+                fill_observation=pan.get("pan_summary", "steady stirring across pan base"),
                 reference_comparison=f"pan state sharpness={pan.get('sharpness_laplacian_var', 'n/a')}",
             ),
             quantity=VisionQuantity(
@@ -573,7 +625,7 @@ class CulinaryInsightAgent:
                 basis="relative",
             ),
             visual_cue=VisualCue(
-                description=f"Stirring/simmering {moment.ingredient_guess} evenly in wide kadhai",
+                description=pan.get("pan_summary") or "Keep stirring gently until evenly heated",
                 best_frame_index=best_idx,
             ),
             sound_cue=None,

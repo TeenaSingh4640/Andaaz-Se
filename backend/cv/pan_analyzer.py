@@ -86,13 +86,13 @@ def analyze_pan_frames(frames_bgr: list[np.ndarray]) -> PanStateMetrics:
 
     cues: list[str] = []
     if delta_e >= 6.0:
-        cues.append(f"Noticeable LAB color transition (ΔE={delta_e})")
+        cues.append("The color deepens and browns nicely")
     if best_gloss >= 0.04:
-        cues.append(f"Visible surface sheen/oil gloss ({best_gloss * 100:.1f}%)")
+        cues.append("a light glossy sheen appears on the surface")
     if best_edge >= 0.05:
-        cues.append(f"Rich granular texture density ({best_edge * 100:.1f}%)")
+        cues.append("the texture looks rich and well-combined")
     if not cues:
-        cues.append(f"Uniform pan surface (LAB L={l_val}, gloss={best_gloss * 100:.1f}%)")
+        cues.append("Smooth, even surface in the pan")
 
     return PanStateMetrics(
         best_frame_index=best_idx,

@@ -252,6 +252,35 @@ export interface PollyAudioResponse {
   audio_url?: string | null
 }
 
+export type DishType = 'sweet' | 'savory'
+export type CookingTimeBucket =
+  | 'Quick (Under 15 min)'
+  | 'Medium (15-30 min)'
+  | 'Slow Cook (30+ min)'
+
+export interface RecipeClassification {
+  dish_type: DishType
+  cooking_time_bucket: CookingTimeBucket
+  estimated_cook_minutes: number
+  folder: string
+  custom_folder?: string | null
+  user_overridden?: boolean
+}
+
+export interface RecipeLibraryItem {
+  recipe_id: string
+  title: string
+  subtitle?: string
+  status: string
+  is_published?: boolean
+  steps_count?: number
+  ingredients_count?: number
+  created_at: string
+  updated_at: string
+  classification?: RecipeClassification | null
+  extraction_summary?: VideoExtractionSummary | null
+}
+
 export interface PanCheckResult {
   recipe_id: string
   step_id: string

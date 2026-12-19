@@ -156,7 +156,10 @@ class RecipeWriterAgent:
                 human_confirmed_count += 1
 
             step_ingredients: list[RecipeIngredient] = []
-            if vm.vision.action == "add" or vm.calibrated_quantity.max > 0:
+            has_real_ing = bool(
+                vm.vision.ingredient and vm.vision.ingredient != "pan mixture"
+            )
+            if vm.vision.action == "add" or vm.calibrated_quantity.max > 0 or has_real_ing:
                 ing = RecipeIngredient(
                     name=vm.vision.ingredient,
                     quantity=vm.calibrated_quantity,
@@ -175,6 +178,13 @@ class RecipeWriterAgent:
             )
             family_note = vm.human_confirmation.ask_dadi_note if vm.human_confirmation else None
 
+            ing_label = (
+                "the mixture"
+                if vm.vision.ingredient == "pan mixture"
+                else vm.vision.ingredient
+            )
+            cue_clean = (vm.vision.visual_cue.description or "").strip().rstrip(".")
+
             if vm.vision.action == "add":
                 qty = vm.calibrated_quantity
                 qty_str = (
@@ -187,28 +197,30 @@ class RecipeWriterAgent:
                     if qty.approx_household_equivalent
                     else ""
                 )
-                instruction = (
-                    f"Add {qty_str}{equiv} of {vm.vision.ingredient}. "
-                    f"Gesture observed: {vm.vision.gesture_analysis.hand_or_utensil} — "
-                    f"{vm.vision.gesture_analysis.fill_observation}."
-                )
-                step_title = f"Add {vm.vision.ingredient}"
+                instruction = f"Add {qty_str}{equiv} of {ing_label}."
+                step_title = f"Add {ing_label}"
             elif vm.vision.action == "check":
                 instruction = (
-                    f"Watch the kadhai closely: {vm.vision.visual_cue.description}."
+                    f"Watch the pan: {cue_clean[0].lower() + cue_clean[1:] if cue_clean else 'check color and texture'}."
                 )
-                step_title = f"Look for this: {vm.vision.ingredient}"
+                step_title = (
+                    "Check color & texture"
+                    if vm.vision.ingredient == "pan mixture"
+                    else f"Check {ing_label}"
+                )
             else:
                 duration_hint = (
                     f" for ~{int(vm.vision.time_cue_seconds)}s"
                     if vm.vision.time_cue_seconds and vm.vision.time_cue_seconds > 0
                     else ""
                 )
-                instruction = (
-                    f"{vm.vision.action.title()} {vm.vision.ingredient}{duration_hint}. "
-                    f"Look for this: {vm.vision.visual_cue.description}."
+                verb = "Stir & simmer" if vm.vision.action == "stir" else vm.vision.action.title()
+                instruction = f"{verb} {ing_label}{duration_hint}."
+                step_title = (
+                    "Stir & simmer"
+                    if vm.vision.ingredient == "pan mixture"
+                    else f"{verb} {ing_label}"
                 )
-                step_title = f"{vm.vision.action.title()} {vm.vision.ingredient}"
 
             steps.append(
                 RecipeStep(

@@ -19,8 +19,13 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_step_functions_asl_structure():
     asl = json.loads((ROOT / "infrastructure" / "statemachine" / "pipeline.asl.json").read_text())
     states = asl["States"]
-    assert states["VisionReadMap"]["Type"] == "Map"
-    assert states["VisionReadMap"]["MaxConcurrency"] == 2
+    vrm = states["VisionReadMap"]
+    assert vrm["Type"] == "Map"
+    assert vrm["MaxConcurrency"] == 10
+    assert vrm["ItemReader"]["Resource"] == "arn:aws:states:::s3:getObject"
+    assert vrm["ItemProcessor"]["ProcessorConfig"]["Mode"] == "DISTRIBUTED"
+    assert "ExtractMomentFrames" in vrm["ItemProcessor"]["States"]
+    assert "VisionReadMoment" in vrm["ItemProcessor"]["States"]
     assert states["WaitForHumanReview"]["Resource"] == "arn:aws:states:::lambda:invoke.waitForTaskToken"
     assert states["NeedsHumanChoice"]["Choices"][0]["Variable"] == "$.gate.needs_human"
 

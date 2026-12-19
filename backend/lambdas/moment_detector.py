@@ -20,11 +20,33 @@ QUANTITY_PHRASES = (
     "itna sa",
     "thoda aur",
     "aise",
+    "aadha",
     "a little",
     "a pinch",
     "a handful",
+    "a splash",
+    "a drop",
+    "a bit",
     "one spoon",
     "two spoons",
+    "half cup",
+    "one cup",
+    "two cups",
+    "cup",
+    "cups",
+    "tbsp",
+    "tablespoon",
+    "tablespoons",
+    "tsp",
+    "teaspoon",
+    "teaspoons",
+    "grams",
+    "gram",
+    "ml",
+    "pinch",
+    "handful",
+    "spoon",
+    "chamach",
 )
 
 CUE_PHRASES = (
@@ -69,6 +91,25 @@ ACTION_VERBS = (
     "stir",
     "roast",
     "add",
+    "pour",
+    "melt",
+    "whisk",
+    "boil",
+    "simmer",
+    "heat",
+    "chop",
+    "slice",
+    "grate",
+    "blend",
+    "fold",
+    "sprinkle",
+    "garnish",
+    "serve",
+    "put",
+    "cook",
+    "fry",
+    "saute",
+    "bake",
 )
 
 CAMERA_BLIND_MARKERS = (
@@ -130,6 +171,55 @@ INGREDIENT_KEYWORDS = {
     "badam": "almonds (badam)",
     "kishmish": "raisins (kishmish)",
     "kaju": "cashews (kaju)",
+    "chocolate": "chocolate",
+    "cocoa": "cocoa powder",
+    "cream": "cream",
+    "vanilla": "vanilla extract",
+    "cinnamon": "cinnamon (dalchini)",
+    "dalchini": "cinnamon (dalchini)",
+    "honey": "honey",
+    "coffee": "coffee",
+    "tea": "tea",
+    "chai": "tea (chai)",
+    "water": "water (paani)",
+    "paani": "water (paani)",
+    "flour": "flour (maida/atta)",
+    "maida": "refined flour (maida)",
+    "atta": "whole wheat flour (atta)",
+    "cornstarch": "cornstarch",
+    "cornflour": "cornflour",
+    "egg": "eggs",
+    "eggs": "eggs",
+    "anda": "eggs",
+    "cheese": "cheese",
+    "rice": "rice (chawal)",
+    "chawal": "rice (chawal)",
+    "chicken": "chicken",
+    "bread": "bread",
+    "pepper": "black pepper (kali mirch)",
+    "vinegar": "vinegar",
+    "pasta": "pasta",
+    "noodles": "noodles",
+    "oats": "oats",
+    "yogurt": "yogurt (dahi)",
+    "dahi": "yogurt (dahi)",
+    "curd": "yogurt (dahi)",
+    "coconut": "coconut (nariyal)",
+    "nariyal": "coconut (nariyal)",
+    "cardamom": "cardamom (elaichi)",
+    "nutmeg": "nutmeg (jaiphal)",
+    "caramel": "caramel",
+    "jaggery": "jaggery (gud)",
+    "gud": "jaggery (gud)",
+    "suji": "semolina (suji)",
+    "sooji": "semolina (suji)",
+    "besan": "gram flour (besan)",
+    "mint": "mint (pudina)",
+    "pudina": "mint (pudina)",
+    "spinach": "spinach (palak)",
+    "palak": "spinach (palak)",
+    "mushroom": "mushrooms",
+    "corn": "corn",
     "kadhai": "kadhai mixture",
 }
 
@@ -266,6 +356,17 @@ def _guess_ingredient(window_text: str, focus_text: str | None = None) -> str:
         for kw, canonical in INGREDIENT_KEYWORDS.items():
             if re.search(rf"\b{re.escape(kw)}\b", lower):
                 return canonical
+    # Dynamic fallback: extract noun phrase right after add/pour/melt/mix/dalo
+    m = re.search(
+        r"\b(?:add|pour|melt|put|sprinkle|whisk|mix)\s+(?:some|the|a|an)?\s*([a-z]{3,20}(?:\s+[a-z]{3,20})?)",
+        window_text.lower(),
+    )
+    if m:
+        candidate_noun = m.group(1).strip()
+        stop = {"this", "that", "into", "until", "well", "slowly", "together", "more"}
+        words = [w for w in candidate_noun.split() if w not in stop]
+        if words:
+            return " ".join(words)
     return "pan mixture"
 
 
@@ -503,12 +604,14 @@ def lambda_handler(
     moments = detect_moments_from_transcript(recipe_id=recipe_id, transcribe_json=transcribe_json)
     active_store = get_store(store)
     recipe_doc = active_store.get_recipe(recipe_id) or {}
+    video_meta = event.get("video_metadata") or recipe_doc.get("video_metadata") or {}
+    video_key = event.get("video_key") or recipe_doc.get("video_key", "")
     summary = build_extraction_summary(
         recipe_id=recipe_id,
         transcribe_json=transcribe_json,
         moments=moments,
-        video_metadata=event.get("video_metadata") or recipe_doc.get("video_metadata"),
-        filename=recipe_doc.get("video_key", "").split("/")[-1],
+        video_metadata=video_meta,
+        filename=video_key.split("/")[-1],
         user_title=recipe_doc.get("title", ""),
     )
 
@@ -519,8 +622,36 @@ def lambda_handler(
         {"extraction_summary": summary.model_dump(), "title": summary.dish_name},
     )
 
+    cfg = load_config()
+    manifest_key = f"recipes/{recipe_id}/moments_manifest.json"
+    manifest_items = [
+        {
+            "recipe_id": recipe_id,
+            "video_key": video_key,
+            "video_metadata": video_meta,
+            "moment": m.model_dump(),
+        }
+        for m in moments
+    ]
+    try:
+        import json
+        from backend.shared.aws_clients import make_boto_client
+
+        s3 = make_boto_client("s3", cfg)
+        s3.put_object(
+            Bucket=cfg.s3_bucket,
+            Key=manifest_key,
+            Body=json.dumps(manifest_items, ensure_ascii=False).encode("utf-8"),
+            ContentType="application/json",
+        )
+    except Exception:
+        if not cfg.use_mock_llm:
+            raise
+
     return {
         "recipe_id": recipe_id,
+        "manifest_bucket": cfg.s3_bucket,
+        "manifest_key": manifest_key,
         "moments": [m.model_dump() for m in moments],
         "moments_count": len(moments),
         "extraction_summary": summary.model_dump(),

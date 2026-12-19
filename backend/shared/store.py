@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 from typing import Any, Protocol
 
-from boto3.dynamodb.conditions import Key
+from boto3.dynamodb.conditions import Attr, Key
 
 from backend.shared.aws_clients import make_dynamodb_resource
 from backend.shared.config import AppConfig, load_config
@@ -14,12 +14,15 @@ from backend.shared.config import AppConfig, load_config
 class RecipeStore(Protocol):
     def save_recipe(self, item: dict[str, Any]) -> None: ...
     def get_recipe(self, recipe_id: str) -> dict[str, Any] | None: ...
+    def list_recipes(self, owner_id: str | None = None) -> list[dict[str, Any]]: ...
     def update_recipe(self, recipe_id: str, updates: dict[str, Any]) -> None: ...
     def save_moment(self, item: dict[str, Any]) -> None: ...
     def get_moments(self, recipe_id: str) -> list[dict[str, Any]]: ...
     def get_moment(self, recipe_id: str, moment_id: str) -> dict[str, Any] | None: ...
     def save_dadi_unit(self, item: dict[str, Any]) -> None: ...
     def get_dadi_units(self, family_id: str) -> list[dict[str, Any]]: ...
+    def get_custom_folders(self, family_id: str) -> list[str]: ...
+    def save_custom_folders(self, family_id: str, folders: list[str]) -> None: ...
     def delete_recipe_data(self, recipe_id: str) -> None: ...
 
 
@@ -31,6 +34,7 @@ class InMemoryRecipeStore:
         self.recipes: dict[str, dict[str, Any]] = {}
         self.moments: dict[str, dict[str, dict[str, Any]]] = {}
         self.dadi_units: dict[str, dict[str, dict[str, Any]]] = {}
+        self.custom_folders: dict[str, list[str]] = {}
 
     def save_recipe(self, item: dict[str, Any]) -> None:
         with self._lock:
@@ -40,6 +44,16 @@ class InMemoryRecipeStore:
         with self._lock:
             rec = self.recipes.get(recipe_id)
             return dict(rec) if rec else None
+
+    def list_recipes(self, owner_id: str | None = None) -> list[dict[str, Any]]:
+        with self._lock:
+            items = [
+                dict(r)
+                for r in self.recipes.values()
+                if owner_id is None or r.get("owner_id") == owner_id
+            ]
+            items.sort(key=lambda r: str(r.get("created_at", "")), reverse=True)
+            return items
 
     def update_recipe(self, recipe_id: str, updates: dict[str, Any]) -> None:
         with self._lock:
@@ -69,6 +83,19 @@ class InMemoryRecipeStore:
         with self._lock:
             return [dict(u) for u in self.dadi_units.get(family_id, {}).values()]
 
+    def get_custom_folders(self, family_id: str) -> list[str]:
+        with self._lock:
+            return list(self.custom_folders.get(family_id, []))
+
+    def save_custom_folders(self, family_id: str, folders: list[str]) -> None:
+        with self._lock:
+            seen: list[str] = []
+            for f in folders:
+                clean = f.strip()
+                if clean and clean not in seen:
+                    seen.append(clean)
+            self.custom_folders[family_id] = seen
+
     def delete_recipe_data(self, recipe_id: str) -> None:
         with self._lock:
             self.recipes.pop(recipe_id, None)
@@ -91,6 +118,17 @@ class DynamoRecipeStore:
     def get_recipe(self, recipe_id: str) -> dict[str, Any] | None:
         resp = self.recipes_table.get_item(Key={"recipe_id": recipe_id})
         return resp.get("Item")
+
+    def list_recipes(self, owner_id: str | None = None) -> list[dict[str, Any]]:
+        if owner_id is not None:
+            resp = self.recipes_table.scan(
+                FilterExpression=Attr("owner_id").eq(owner_id)
+            )
+        else:
+            resp = self.recipes_table.scan()
+        items = list(resp.get("Items", []))
+        items.sort(key=lambda r: str(r.get("created_at", "")), reverse=True)
+        return items
 
     def update_recipe(self, recipe_id: str, updates: dict[str, Any]) -> None:
         if not updates:
@@ -133,7 +171,32 @@ class DynamoRecipeStore:
         resp = self.dadi_units_table.query(
             KeyConditionExpression=Key("family_id").eq(family_id)
         )
-        return list(resp.get("Items", []))
+        return [
+            item
+            for item in resp.get("Items", [])
+            if item.get("unit_name") != "__custom_folders__"
+        ]
+
+    def get_custom_folders(self, family_id: str) -> list[str]:
+        resp = self.dadi_units_table.get_item(
+            Key={"family_id": family_id, "unit_name": "__custom_folders__"}
+        )
+        item = resp.get("Item") or {}
+        return list(item.get("folders", []))
+
+    def save_custom_folders(self, family_id: str, folders: list[str]) -> None:
+        seen: list[str] = []
+        for f in folders:
+            clean = f.strip()
+            if clean and clean not in seen:
+                seen.append(clean)
+        self.dadi_units_table.put_item(
+            Item={
+                "family_id": family_id,
+                "unit_name": "__custom_folders__",
+                "folders": seen,
+            }
+        )
 
     def delete_recipe_data(self, recipe_id: str) -> None:
         moments = self.get_moments(recipe_id)

@@ -5,6 +5,8 @@ import type {
   PipelineStage,
   PollyAudioResponse,
   PublishedRecipe,
+  RecipeClassification,
+  RecipeLibraryItem,
   VideoExtractionSummary,
 } from './types'
 
@@ -180,6 +182,7 @@ export interface RecipeStatusResponse {
   error?: string | null
   stages: PipelineStage[]
   extraction_summary?: VideoExtractionSummary | null
+  classification?: RecipeClassification | null
   pending_moment_ids: string[]
   moments: MomentAnalysisCard[]
   signed_urls: Record<string, string>
@@ -239,6 +242,58 @@ export async function deleteRecipeData(
   if (!res.ok) {
     const err = await res.json().catch(() => ({}))
     throw new Error(err.detail || err.error || `Delete failed (${res.status})`)
+  }
+  return res.json()
+}
+
+export async function fetchRecipesLibrary(
+  session: AuthSession
+): Promise<{ recipes: RecipeLibraryItem[]; custom_folders: string[] }> {
+  const res = await fetch(`${API_BASE}/recipes`, {
+    headers: buildHeaders(session, false),
+  })
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}))
+    throw new Error(err.detail || err.error || `Failed to load recipe library (${res.status})`)
+  }
+  return res.json()
+}
+
+export async function organizeRecipe(
+  session: AuthSession,
+  recipeId: string,
+  payload: {
+    dish_type?: 'sweet' | 'savory'
+    cooking_time_bucket?: string
+    estimated_cook_minutes?: number
+    folder?: string
+    custom_folder?: string
+  }
+): Promise<{ recipe_id: string; classification: RecipeClassification }> {
+  const res = await fetch(`${API_BASE}/recipes/${encodeURIComponent(recipeId)}/organize`, {
+    method: 'PATCH',
+    headers: buildHeaders(session),
+    body: JSON.stringify(payload),
+  })
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}))
+    throw new Error(err.detail || err.error || `Failed to organize recipe (${res.status})`)
+  }
+  return res.json()
+}
+
+export async function createCustomFolder(
+  session: AuthSession,
+  name: string
+): Promise<{ custom_folders: string[] }> {
+  const res = await fetch(`${API_BASE}/folders`, {
+    method: 'POST',
+    headers: buildHeaders(session),
+    body: JSON.stringify({ name }),
+  })
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}))
+    throw new Error(err.detail || err.error || `Failed to create folder (${res.status})`)
   }
   return res.json()
 }

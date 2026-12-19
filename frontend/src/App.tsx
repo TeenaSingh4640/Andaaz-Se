@@ -1,32 +1,26 @@
 import { useState } from 'react'
-import { ArrowLeft, Flame, Loader2, Sparkles } from 'lucide-react'
+import { ArrowLeft, Loader2 } from 'lucide-react'
 import { fetchDemoBundle, getDefaultUploadSession, type AuthSession } from './api'
-import { AnalysisDashboard } from './components/AnalysisDashboard'
-import { LiveStageTracker } from './components/LiveStageTracker'
 import { PanCheckModal } from './components/PanCheckModal'
 import { PublishedRecipeView } from './components/PublishedRecipeView'
+import { PublishedVideosPage } from './components/PublishedVideosPage'
 import { UploadFlow } from './components/UploadFlow'
-import type { DemoBundle, PipelineStage, RecipeStep } from './types'
-
-const SAMPLE_COMPLETED_STAGES: PipelineStage[] = [
-  { id: 'UPLOAD', label: 'S3 Upload', service: 'Amazon S3', status: 'done', detail: 'Sample Gajar Ka Halwa MP4' },
-  { id: 'PREPARE', label: 'Prepare Media', service: 'Lambda + FFmpeg', status: 'done', detail: '48.0s · 640x360 · 24.0 fps' },
-  { id: 'TRANSCRIBE', label: 'Hinglish ASR', service: 'Amazon Transcribe', status: 'done', detail: 'Word-level timestamps + custom vocabulary' },
-  { id: 'DETECT_MOMENTS', label: 'Detail Extraction', service: 'Extractor Lambda', status: 'done', detail: '6 key moments · 4 vague phrases · 1 sensory cue' },
-  { id: 'EXTRACT_FRAMES', label: 'Cut Keyframes & Clips', service: 'Lambda + FFmpeg', status: 'done', detail: 'Dense keyframes & 6s clips extracted' },
-  { id: 'VISION_READ', label: 'CV + Multimodal', service: 'OpenCV + MediaPipe + Nova', status: 'done', detail: "Hand landmarks, segmentation & volume ('ek mutthi cheeni')" },
-  { id: 'CONFIDENCE_GATE', label: 'Uncertainty Check', service: 'Calibration Engine', status: 'done', detail: 'Confidence & Ask Dadi sensory cues tagged' },
-  { id: 'PUBLISH', label: 'Grounded Recipe', service: 'RecipeWriter + Guardrails', status: 'done', detail: 'Published grounded Winter Recipe' },
-]
+import type { DemoBundle, RecipeStep } from './types'
 
 export function App() {
   const [session] = useState<AuthSession>(() => getDefaultUploadSession())
+  const [activePage, setActivePage] = useState<'upload' | 'published'>('upload')
+  const [publishedFilter, setPublishedFilter] = useState<{
+    tab: 'dish_type' | 'cooking_time' | 'custom_folders'
+    folder: string
+  } | null>(null)
   const [sampleBundle, setSampleBundle] = useState<DemoBundle | null>(null)
   const [loadingSample, setLoadingSample] = useState(false)
   const [sampleError, setSampleError] = useState<string | null>(null)
   const [panCheckTarget, setPanCheckTarget] = useState<{
     recipeId: string
     step: RecipeStep
+    targetFrameUrl?: string | null
   } | null>(null)
 
   async function openSampleVideo() {
@@ -42,88 +36,165 @@ export function App() {
     }
   }
 
+  function navigateToPublishedFolder(
+    tab: 'dish_type' | 'cooking_time' | 'custom_folders',
+    folder: string
+  ) {
+    setPublishedFilter({ tab, folder })
+    setSampleBundle(null)
+    setActivePage('published')
+  }
+
   return (
-    <div className="min-h-screen bg-[#FBF6EE] text-[#2D211B]">
-      {/* Minimal Header with Upload-First Home & Small Corner Sample Button */}
-      <header className="border-b border-[#E7D4BC] bg-[#FFFDF8]/90 backdrop-blur">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3.5">
+    <div className="min-h-screen bg-[#FBF6EC] text-[#251811]">
+      {/* Header matching design system */}
+      <header className="sticky top-0 z-30 border-b border-[#EBDCCB] bg-[#FBF6EC]/90 backdrop-blur-md">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
+          {/* Brand Lockup */}
           <button
             type="button"
-            onClick={() => setSampleBundle(null)}
+            onClick={() => {
+              setSampleBundle(null)
+              setActivePage('upload')
+            }}
             className="flex items-center gap-3 text-left"
           >
-            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#9E3B1F] text-white shadow-sm">
-              <Flame className="h-5 w-5" />
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#DF861D] text-white shadow-xs">
+              <svg
+                viewBox="0 0 24 24"
+                className="h-5 w-5"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M8 4c0 1.5 1 2 1 3.5" />
+                <path d="M12 3c0 1.5 1 2 1 3.5" />
+                <path d="M16 4c0 1.5 1 2 1 3.5" />
+                <path d="M4 11h16v2a7 7 0 0 1-7 7h-2a7 7 0 0 1-7-7v-2Z" fill="currentColor" fillOpacity="0.25" />
+              </svg>
             </div>
             <div>
-              <p className="text-[11px] font-bold uppercase tracking-widest text-[#9E3B1F]">
-                Culinary Computer Vision Analyzer
-              </p>
-              <h1 className="text-lg font-extrabold tracking-tight text-[#2D211B]">
+              <h1 className="font-display text-lg font-bold leading-none text-[#251811]">
                 Andaaz Se
               </h1>
+              <p className="mt-0.5 text-[9px] font-bold uppercase tracking-[0.14em] text-[#8B7361]">
+                WINTER RECIPES FROM DADI
+              </p>
             </div>
           </button>
 
-          {sampleBundle ? (
+          {/* Center Pill Nav */}
+          <nav className="flex items-center gap-1 rounded-full border border-[#E5D6C3] bg-[#F4ECDF] p-1 text-xs font-semibold">
             <button
               type="button"
-              onClick={() => setSampleBundle(null)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#D8BE9F] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#5B4538] hover:bg-[#FBF6EE]"
+              onClick={() => {
+                setSampleBundle(null)
+                setActivePage('upload')
+              }}
+              className={`rounded-full px-4 py-1.5 transition ${
+                !sampleBundle && activePage === 'upload'
+                  ? 'bg-[#251811] text-white shadow-xs'
+                  : 'text-[#5C483A] hover:text-[#251811]'
+              }`}
             >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              Back to Video Upload
+              Upload
             </button>
-          ) : (
             <button
               type="button"
-              disabled={loadingSample}
-              onClick={() => void openSampleVideo()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#DEC9B2] bg-white px-3 py-1.5 text-xs font-semibold text-[#6B5447] hover:border-[#9E3B1F] hover:text-[#9E3B1F] disabled:opacity-60"
+              onClick={() => {
+                setSampleBundle(null)
+                setPublishedFilter(null)
+                setActivePage('published')
+              }}
+              className={`rounded-full px-4 py-1.5 transition ${
+                !sampleBundle && activePage === 'published'
+                  ? 'bg-[#251811] text-white shadow-xs'
+                  : 'text-[#5C483A] hover:text-[#251811]'
+              }`}
             >
-              {loadingSample ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Sparkles className="h-3.5 w-3.5 text-[#9E3B1F]" />
-              )}
-              Try with Sample Video
+              Published videos
             </button>
-          )}
+          </nav>
+
+          {/* Right Demo Pill + Avatar */}
+          <div className="flex items-center gap-2.5">
+            {sampleBundle ? (
+              <button
+                type="button"
+                onClick={() => setSampleBundle(null)}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#DECBB4] bg-white px-4 py-1.5 text-xs font-semibold text-[#251811] hover:bg-[#F4ECDF]"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                Back to upload
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={loadingSample}
+                onClick={() => void openSampleVideo()}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[#DF861D] px-4 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-[#C97514] disabled:opacity-60"
+              >
+                {loadingSample && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Public demo · Gajar Ka Halwa
+              </button>
+            )}
+            <div
+              title={session.email || 'Family User'}
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-[#244232] text-xs font-bold text-white"
+            >
+              {(session.userId?.[0] || 'P').toUpperCase()}
+            </div>
+          </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl px-4 py-8">
+      <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
         {sampleError && (
-          <div className="mb-6 rounded-xl bg-red-50 p-3 text-xs text-red-800 ring-1 ring-red-200">
+          <div className="mb-6 rounded-2xl bg-rose-50 px-4 py-3 text-xs font-medium text-rose-800 ring-1 ring-rose-200">
             {sampleError}
           </div>
         )}
 
         {!sampleBundle ? (
-          <UploadFlow
-            session={session}
-            onOpenPanCheck={(recipeId, step) => setPanCheckTarget({ recipeId, step })}
-          />
-        ) : (
-          <div className="space-y-8">
-            <LiveStageTracker
-              stages={SAMPLE_COMPLETED_STAGES}
-              overallStatus="PUBLISHED (Sample Gajar Ka Halwa)"
-            />
-
-            <AnalysisDashboard
-              summary={sampleBundle.extraction_summary}
-              moments={sampleBundle.moment_analyses}
-            />
-
-            <PublishedRecipeView
+          activePage === 'published' ? (
+            <PublishedVideosPage
               session={session}
-              recipe={sampleBundle.recipe}
-              onOpenPanCheck={(step) =>
-                setPanCheckTarget({ recipeId: sampleBundle.recipe.recipe_id, step })
+              initialFilter={publishedFilter}
+              onOpenPanCheck={(recipeId, step, targetFrameUrl) =>
+                setPanCheckTarget({ recipeId, step, targetFrameUrl })
+              }
+              onGoToUpload={() => setActivePage('upload')}
+            />
+          ) : (
+            <UploadFlow
+              session={session}
+              onOpenDemo={() => void openSampleVideo()}
+              onOpenFolder={navigateToPublishedFolder}
+              onOpenPublishedList={() => {
+                setPublishedFilter(null)
+                setActivePage('published')
+              }}
+              onOpenPanCheck={(recipeId, step, targetFrameUrl) =>
+                setPanCheckTarget({ recipeId, step, targetFrameUrl })
               }
             />
-          </div>
+          )
+        ) : (
+          <PublishedRecipeView
+            session={session}
+            recipe={sampleBundle.recipe}
+            onBack={() => setSampleBundle(null)}
+            backLabel="Upload"
+            onOpenPanCheck={(step, targetFrameUrl) =>
+              setPanCheckTarget({
+                recipeId: sampleBundle.recipe.recipe_id,
+                step,
+                targetFrameUrl,
+              })
+            }
+          />
         )}
       </main>
 
@@ -132,6 +203,7 @@ export function App() {
           session={session}
           recipeId={panCheckTarget.recipeId}
           step={panCheckTarget.step}
+          targetFrameUrl={panCheckTarget.targetFrameUrl}
           onClose={() => setPanCheckTarget(null)}
         />
       )}

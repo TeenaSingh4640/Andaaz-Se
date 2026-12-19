@@ -57,6 +57,7 @@ permit(
         AndaazSe::Action::"ReadPrivateRecipe",
         AndaazSe::Action::"SubmitHitlConfirmation",
         AndaazSe::Action::"RunPanCheck",
+        AndaazSe::Action::"OrganizeRecipe",
         AndaazSe::Action::"DeleteMyData"
     ],
     resource is AndaazSe::Recipe
@@ -97,6 +98,7 @@ forbid(
         AndaazSe::Action::"UploadVideo",
         AndaazSe::Action::"SubmitHitlConfirmation",
         AndaazSe::Action::"ManageDadiUnits",
+        AndaazSe::Action::"OrganizeRecipe",
         AndaazSe::Action::"DeleteMyData"
     ],
     resource

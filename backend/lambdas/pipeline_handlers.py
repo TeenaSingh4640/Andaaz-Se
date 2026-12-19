@@ -10,6 +10,7 @@ from backend.agents.vision_agent import CulinaryInsightAgent
 from backend.cv.pipeline import run_cv_pipeline_on_frames
 from backend.shared.aws_clients import make_boto_client
 from backend.shared.calibration import resolve_calibrated_quantity
+from backend.shared.classifier import classify_recipe
 from backend.shared.config import load_config
 from backend.shared.schemas import (
     AnchorWeight,
@@ -29,7 +30,7 @@ def vision_read_handler(
     context: Any = None,
     store: RecipeStore | None = None,
 ) -> dict[str, Any]:
-    """Step Functions Map item handler (MaxConcurrency: 2)."""
+    """Step Functions Distributed Map item handler (parallel per-moment CV + Bedrock Nova Pro)."""
     cfg = load_config()
     active_store = get_store(store)
     recipe_id = event["recipe_id"]
@@ -45,7 +46,7 @@ def vision_read_handler(
     if not cfg.use_mock_llm or moment.keyframe_keys:
         try:
             s3 = make_boto_client("s3", cfg)
-            for key in moment.keyframe_keys[:6]:
+            for key in moment.keyframe_keys[:10]:
                 obj = s3.get_object(Bucket=cfg.s3_bucket, Key=key)
                 frames_bytes.append(obj["Body"].read())
         except Exception:
@@ -194,7 +195,7 @@ def recipe_generate_handler(
     writer = RecipeWriterAgent(config=cfg)
     published = writer.write_recipe(
         recipe_id=recipe_id,
-        title=recipe_meta.get("title", "Dadi's Gajar Ka Halwa"),
+        title=recipe_meta.get("title", "Home Cooking Recipe"),
         owner_id=recipe_meta.get("owner_id", "family_owner"),
         verified_moments=verified_moments,
         reference_object=ref_obj,
@@ -231,6 +232,16 @@ def publish_handler(
         if not cfg.use_mock_llm:
             raise
 
+    recipe_meta = active_store.get_recipe(recipe_id) or {}
+    ing_names = [i.get("name", "") for i in published.get("ingredients", [])]
+    transcript_parts = [s.get("transcript_snippet", "") for s in published.get("steps", [])]
+    classification = classify_recipe(
+        title=published.get("title", recipe_meta.get("title", "")),
+        transcript=" ".join(transcript_parts),
+        ingredients=ing_names,
+        moments_count=int(published.get("moments_count", 0)),
+        existing=recipe_meta.get("classification"),
+    )
     active_store.update_recipe(
         recipe_id,
         {
@@ -239,6 +250,7 @@ def publish_handler(
             "published_recipe": published,
             "export_key": export_key,
             "task_token": None,
+            "classification": classification,
         },
     )
     return {

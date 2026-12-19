@@ -1,5 +1,5 @@
 {
-  "Comment": "Andaaz Se — Winter Recipes from Dadi Multimodal Pipeline with Human-in-the-Loop Gate",
+  "Comment": "Andaaz Se — Full AWS-Native Multimodal Pipeline (Single Global Transcribe + S3 Range-Seek + Distributed Map + HITL)",
   "StartAt": "PrepareMedia",
   "States": {
     "PrepareMedia": {
@@ -11,6 +11,14 @@
       "Type": "Task",
       "Resource": "${TranscribeFunctionArn}",
       "ResultPath": "$.transcribe",
+      "Retry": [
+        {
+          "ErrorEquals": ["States.TaskFailed"],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        }
+      ],
       "Next": "DetectMoments"
     },
     "DetectMoments": {
@@ -18,53 +26,69 @@
       "Resource": "${DetectMomentsFunctionArn}",
       "Parameters": {
         "recipe_id.$": "$.recipe_id",
+        "video_key.$": "$.video_key",
+        "video_metadata.$": "$.video_metadata",
         "transcript_key.$": "$.transcribe.transcript_key"
       },
       "ResultPath": "$.detected",
-      "Next": "ExtractFrames"
-    },
-    "ExtractFrames": {
-      "Type": "Task",
-      "Resource": "${ExtractFramesFunctionArn}",
-      "Parameters": {
-        "recipe_id.$": "$.recipe_id",
-        "video_key.$": "$.video_key",
-        "video_metadata.$": "$.video_metadata",
-        "moments.$": "$.detected.moments"
-      },
-      "ResultPath": "$.frames",
       "Next": "VisionReadMap"
     },
     "VisionReadMap": {
       "Type": "Map",
-      "ItemsPath": "$.frames.moments",
-      "MaxConcurrency": 2,
-      "ItemSelector": {
-        "recipe_id.$": "$.recipe_id",
-        "moment.$": "$$.Map.Item.Value"
+      "MaxConcurrency": 10,
+      "ItemReader": {
+        "Resource": "arn:aws:states:::s3:getObject",
+        "ReaderConfig": {
+          "InputType": "JSON"
+        },
+        "Parameters": {
+          "Bucket.$": "$.detected.manifest_bucket",
+          "Key.$": "$.detected.manifest_key"
+        }
       },
       "ItemProcessor": {
         "ProcessorConfig": {
-          "Mode": "INLINE"
+          "Mode": "DISTRIBUTED",
+          "ExecutionType": "STANDARD"
         },
-        "StartAt": "VisionReadMoment",
+        "StartAt": "ExtractMomentFrames",
         "States": {
+          "ExtractMomentFrames": {
+            "Type": "Task",
+            "Resource": "${ExtractFramesFunctionArn}",
+            "Retry": [
+              {
+                "ErrorEquals": ["States.TaskFailed"],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 2,
+                "BackoffRate": 2.0
+              }
+            ],
+            "Next": "VisionReadMoment"
+          },
           "VisionReadMoment": {
             "Type": "Task",
             "Resource": "${VisionReadFunctionArn}",
+            "Retry": [
+              {
+                "ErrorEquals": ["States.TaskFailed"],
+                "IntervalSeconds": 3,
+                "MaxAttempts": 3,
+                "BackoffRate": 2.0
+              }
+            ],
             "End": true
           }
         }
       },
-      "ResultPath": "$.analyzed_moments",
+      "ResultPath": null,
       "Next": "ConfidenceGate"
     },
     "ConfidenceGate": {
       "Type": "Task",
       "Resource": "${ConfidenceGateFunctionArn}",
       "Parameters": {
-        "recipe_id.$": "$.recipe_id",
-        "analyzed_moments.$": "$.analyzed_moments"
+        "recipe_id.$": "$.recipe_id"
       },
       "ResultPath": "$.gate",
       "Next": "NeedsHumanChoice"
@@ -83,6 +107,7 @@
     "WaitForHumanReview": {
       "Type": "Task",
       "Resource": "arn:aws:states:::lambda:invoke.waitForTaskToken",
+      "TimeoutSeconds": 86400,
       "Parameters": {
         "FunctionName": "${WaitForHumanFunctionArn}",
         "Payload": {
@@ -100,6 +125,14 @@
       "Parameters": {
         "recipe_id.$": "$.recipe_id"
       },
+      "Retry": [
+        {
+          "ErrorEquals": ["States.TaskFailed"],
+          "IntervalSeconds": 3,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        }
+      ],
       "ResultPath": "$.generated",
       "Next": "PublishRecipe"
     },
