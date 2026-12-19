@@ -1,4 +1,4 @@
-import { AlertCircle, CheckCircle2, Circle, Loader2 } from 'lucide-react'
+import { AlertCircle, CheckCircle2, Circle, Loader2, Radio } from 'lucide-react'
 import type { PipelineStage } from '../types'
 
 interface Props {
@@ -7,10 +7,14 @@ interface Props {
   error?: string | null
 }
 
+const TERMINAL = new Set(['PUBLISHED', 'AWAITING_HUMAN_REVIEW', 'FAILED'])
+
 export function LiveStageTracker({ stages, overallStatus, error }: Props) {
   if (!stages.length) return null
 
   const doneCount = stages.filter((s) => s.status === 'done').length
+  const pct = Math.round((doneCount / Math.max(stages.length, 1)) * 100)
+  const isStreaming = !TERMINAL.has(overallStatus)
 
   return (
     <section className="rounded-2xl border border-[#E5C9A8] bg-[#FFFDF8] p-5 shadow-sm">
@@ -23,11 +27,38 @@ export function LiveStageTracker({ stages, overallStatus, error }: Props) {
             Real-Time Extraction &amp; Multimodal Analysis
           </h3>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {isStreaming && (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 ring-1 ring-emerald-200">
+              <Radio className="h-3 w-3 animate-pulse text-emerald-600" />
+              SSE Live Stream
+            </span>
+          )}
           <span className="rounded-full bg-[#F4E9DA] px-3 py-1 font-mono text-xs font-bold text-[#5B4538]">
             {doneCount}/{stages.length} stages · {overallStatus}
           </span>
         </div>
+      </div>
+
+      {/* Live Progress Bar & Waveform */}
+      <div className="mt-3 flex items-center gap-3">
+        <div className="h-2 flex-1 overflow-hidden rounded-full bg-[#EFE3D2]">
+          <div
+            className="h-full rounded-full bg-gradient-to-r from-[#9E3B1F] to-amber-500 transition-all duration-300"
+            style={{ width: `${Math.max(pct, isStreaming ? 12 : 0)}%` }}
+          />
+        </div>
+        {isStreaming && (
+          <div className="flex h-4 items-end gap-0.5" aria-hidden="true">
+            {[40, 85, 55, 95, 65, 90, 45].map((h, i) => (
+              <span
+                key={i}
+                className="w-1 animate-pulse rounded-full bg-[#9E3B1F]/70"
+                style={{ height: `${h}%`, animationDelay: `${i * 110}ms` }}
+              />
+            ))}
+          </div>
+        )}
       </div>
 
       {error && (
@@ -36,7 +67,7 @@ export function LiveStageTracker({ stages, overallStatus, error }: Props) {
         </div>
       )}
 
-      <div className="mt-4 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="mt-4 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
         {stages.map((stage) => {
           const isRunning = stage.status === 'running'
           const isDone = stage.status === 'done'

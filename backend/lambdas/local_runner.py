@@ -1,16 +1,18 @@
-"""In-process local pipeline runner using real FFmpeg + Whisper ASR + 6-stage CV + Strands agents."""
+"""In-process full-timeline pipeline runner using FFmpeg + Whisper ASR + OpenCV + MediaPipe + Bedrock."""
 
 from __future__ import annotations
 
-import re
 import time
 from pathlib import Path
 from typing import Any
 
+import cv2
+import numpy as np
+
 from backend.agents.recipe_agent import RecipeWriterAgent
 from backend.agents.vision_agent import CulinaryInsightAgent
 from backend.cv.object_detector import detect_culinary_objects
-from backend.cv.pipeline import decode_jpeg_frames, run_cv_pipeline_on_frames
+from backend.cv.pipeline import run_cv_pipeline_on_frames
 from backend.lambdas.confidence_gate import evaluate_moment_gate
 from backend.lambdas.local_asr import transcribe_audio_local
 from backend.lambdas.media_processor import (
@@ -43,12 +45,12 @@ LOCAL_MEDIA_ROOT = Path(__file__).resolve().parents[2] / ".local_media"
 PIPELINE_STAGES_TEMPLATE = [
     {"id": "UPLOAD", "label": "S3 Upload", "service": "Amazon S3", "status": "done", "detail": "Video stored securely"},
     {"id": "PREPARE", "label": "Prepare Media", "service": "Lambda + FFmpeg", "status": "pending", "detail": "Extracting audio & video metadata"},
-    {"id": "TRANSCRIBE", "label": "Hinglish ASR", "service": "Whisper / Transcribe", "status": "pending", "detail": "Word-level timestamps + custom vocabulary"},
-    {"id": "DETECT_MOMENTS", "label": "Detail Extraction", "service": "Extractor Lambda", "status": "pending", "detail": "Detecting dish, ingredients, utensils & vague cues"},
+    {"id": "TRANSCRIBE", "label": "Speech ASR", "service": "Whisper / Transcribe", "status": "pending", "detail": "Word-level timestamps across full audio"},
+    {"id": "DETECT_MOMENTS", "label": "Full-Video Timeline", "service": "Semantic + Visual Scanner", "status": "pending", "detail": "Extracting speech events & silent visual actions"},
     {"id": "EXTRACT_FRAMES", "label": "Cut Keyframes & Clips", "service": "Lambda + FFmpeg", "status": "pending", "detail": "Dense frames + 6s clip per moment"},
-    {"id": "VISION_READ", "label": "CV + Multimodal", "service": "OpenCV + MediaPipe + Nova", "status": "pending", "detail": "Hand landmarks, segmentation, volume & visual proof"},
-    {"id": "CONFIDENCE_GATE", "label": "Uncertainty Check", "service": "Calibration Engine", "status": "pending", "detail": "Tagging confidence & Ask Dadi sensory cues"},
-    {"id": "PUBLISH", "label": "Grounded Recipe", "service": "RecipeWriter + Guardrails", "status": "pending", "detail": "Verified Recipe + Polly audio"},
+    {"id": "VISION_READ", "label": "CV + Multimodal", "service": "OpenCV + MediaPipe + Bedrock", "status": "pending", "detail": "Hand/utensil calibration, segmentation & translation"},
+    {"id": "CONFIDENCE_GATE", "label": "Uncertainty Check", "service": "Calibration Engine", "status": "pending", "detail": "Epistemic bounds & human-review flags"},
+    {"id": "PUBLISH", "label": "Grounded Recipe", "service": "RecipeWriter + Guardrails", "status": "pending", "detail": "Grounded recipe + Polly audio"},
 ]
 
 
@@ -77,98 +79,112 @@ def _set_stage(
     store.update_recipe(recipe_id, updates)
 
 
-def build_dish_aware_fallback_transcript(
+def scan_full_video_timeline(
+    video_path: Path,
     duration_ms: int,
-    user_title: str = "",
-    filename: str = "",
-) -> dict[str, Any]:
-    """Build a dish-aware fallback Hinglish transcript only when uploaded video has silent/unintelligible audio."""
-    dur_s = max(duration_ms / 1000.0, 6.0)
-    hint = f"{user_title} {filename}".lower()
-
-    if re.search(r"(pav|pau|pao|bhaji|bhajji|bajji)", hint):
-        template_words = [
-            ("tawa", 0.04), ("garam", 0.07), ("thoda", 0.10), ("sa", 0.13), ("makkhan", 0.16), ("dalo", 0.19),
-            ("ek", 0.27), ("mutthi", 0.30), ("pyaaz", 0.33), ("bhuno", 0.36),
-            ("jab", 0.44), ("tak", 0.47), ("golden", 0.50), ("brown", 0.53),
-            ("ab", 0.60), ("tamatar", 0.63), ("aloo", 0.66), ("matar", 0.69), ("mash", 0.72), ("karo", 0.75),
-            ("thoda", 0.80), ("sa", 0.83), ("masala", 0.86), ("namak", 0.89), ("dalo", 0.92),
-            ("dhania", 0.95), ("pav", 0.97), ("seko", 0.99),
-        ]
-    elif re.search(r"(dal|tadka)", hint):
-        template_words = [
-            ("thoda", 0.05), ("sa", 0.09), ("ghee", 0.13), ("dalo", 0.17),
-            ("chutki", 0.26), ("bhar", 0.30), ("jeera", 0.34), ("tadka", 0.38),
-            ("ek", 0.48), ("mutthi", 0.52), ("pyaaz", 0.56), ("bhuno", 0.60),
-            ("jab", 0.70), ("tak", 0.74), ("golden", 0.78), ("brown", 0.82),
-            ("dal", 0.89), ("namak", 0.93), ("pakao", 0.97),
-        ]
-    elif re.search(r"(paneer|bhurji)", hint):
-        template_words = [
-            ("thoda", 0.06), ("sa", 0.10), ("tel", 0.14), ("dalo", 0.18),
-            ("ek", 0.28), ("mutthi", 0.32), ("pyaaz", 0.36), ("bhuno", 0.40),
-            ("thoda", 0.52), ("sa", 0.56), ("haldi", 0.60), ("namak", 0.64), ("dalo", 0.68),
-            ("paneer", 0.78), ("milao", 0.83), ("dhania", 0.92),
-        ]
-    elif re.search(r"(gajar|halwa)", hint):
-        template_words = [
-            ("ab", 0.04), ("thoda", 0.07), ("sa", 0.10), ("ghee", 0.13), ("dalo", 0.16),
-            ("aur", 0.24), ("kaddukas", 0.27), ("gajar", 0.30), ("bhuno", 0.33),
-            ("jab", 0.42), ("tak", 0.45), ("rang", 0.48), ("badal", 0.51), ("jaye", 0.54),
-            ("aur", 0.57), ("khushboo", 0.60), ("aaye", 0.63),
-            ("ek", 0.72), ("mutthi", 0.75), ("cheeni", 0.78), ("daal", 0.81), ("do", 0.84),
-            ("jab", 0.88), ("tak", 0.90), ("ghee", 0.93), ("alag", 0.95), ("ho", 0.97), ("jaye", 0.99),
-        ]
-    else:
-        # Generic Indian kitchen cooking cues (no dish-specific hallucination)
-        template_words = [
-            ("thoda", 0.06), ("sa", 0.10), ("tel", 0.14), ("dalo", 0.18),
-            ("ek", 0.32), ("mutthi", 0.36), ("pyaaz", 0.40), ("bhuno", 0.44),
-            ("thoda", 0.58), ("sa", 0.62), ("namak", 0.66), ("masala", 0.70), ("milao", 0.74),
-            ("jab", 0.86), ("tak", 0.90), ("rang", 0.94), ("badal", 0.97), ("jaye", 0.99),
-        ]
-
-    items = []
-    for word, frac in template_words:
-        start_s = max(0.1, min(dur_s - 0.3, dur_s * frac))
-        end_s = min(dur_s - 0.05, start_s + max(0.12, dur_s * 0.015))
-        items.append(
-            {
-                "type": "pronunciation",
-                "start_time": f"{start_s:.2f}",
-                "end_time": f"{end_s:.2f}",
-                "alternatives": [{"confidence": "0.90", "content": word}],
-            }
-        )
-    return {
-        "jobName": "local-dish-aware-fallback",
-        "results": {
-            "transcripts": [{"transcript": " ".join(w for w, _ in template_words)}],
-            "items": items,
-        },
-    }
-
-
-def _fallback_visual_moments(recipe_id: str, duration_ms: int, full_text: str) -> list[DetectedMoment]:
-    """Ensure even casual/non-keyword speech videos still receive visual CV pan-stage analysis."""
+    max_samples: int = 8,
+) -> tuple[list[bytes], list[dict[str, Any]], list[str]]:
+    """Sample frames evenly from 0..100% of video to detect silent actions, state changes & utensils."""
     dur = max(duration_ms, 3000)
-    slices = [
-        ("m_001", int(dur * 0.12), int(dur * 0.25), "Early prep & pan heating", "action"),
-        ("m_002", int(dur * 0.45), int(dur * 0.58), "Mid-cook ingredient mixing", "quantity"),
-        ("m_003", int(dur * 0.78), int(dur * 0.92), "Final texture & browning check", "visual_cue"),
+    num_samples = max(4, min(max_samples, max(4, int(dur / 3500))))
+    sample_times_ms = [
+        int(dur * ((i + 0.5) / num_samples))
+        for i in range(num_samples)
     ]
-    return [
-        DetectedMoment(
-            moment_id=mid,
-            recipe_id=recipe_id,
-            start_ms=s,
-            end_ms=e,
-            spoken_text=full_text[:90] or label,
-            ingredient_guess="pan mixture",
-            type=mtype,  # type: ignore[arg-type]
+
+    frames_bgr: list[np.ndarray] = []
+    frames_jpeg: list[bytes] = []
+    timestamps_ms: list[int] = []
+
+    cap = cv2.VideoCapture(str(video_path))
+    if cap.isOpened():
+        for t_ms in sample_times_ms:
+            cap.set(cv2.CAP_PROP_POS_MSEC, float(t_ms))
+            ok, frame = cap.read()
+            if ok and frame is not None:
+                frames_bgr.append(frame)
+                ok_enc, enc = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
+                if ok_enc:
+                    frames_jpeg.append(enc.tobytes())
+                timestamps_ms.append(t_ms)
+        cap.release()
+
+    detected_utensils: list[str] = []
+    visual_events: list[dict[str, Any]] = []
+    if not frames_bgr:
+        return frames_jpeg, visual_events, detected_utensils
+
+    for f in frames_bgr[:: max(1, len(frames_bgr) // 3)]:
+        for obj in detect_culinary_objects(f):
+            if obj.label not in detected_utensils:
+                detected_utensils.append(obj.label)
+
+    prev_gray = cv2.cvtColor(frames_bgr[0], cv2.COLOR_BGR2GRAY)
+    prev_lab = cv2.cvtColor(frames_bgr[0], cv2.COLOR_BGR2LAB)
+
+    for idx in range(1, len(frames_bgr)):
+        cur_gray = cv2.cvtColor(frames_bgr[idx], cv2.COLOR_BGR2GRAY)
+        cur_lab = cv2.cvtColor(frames_bgr[idx], cv2.COLOR_BGR2LAB)
+        if cur_gray.shape != prev_gray.shape:
+            cur_gray = cv2.resize(cur_gray, (prev_gray.shape[1], prev_gray.shape[0]))
+            cur_lab = cv2.resize(cur_lab, (prev_lab.shape[1], prev_lab.shape[0]))
+
+        motion_mag = float(
+            np.mean(np.abs(cur_gray.astype(np.float32) - prev_gray.astype(np.float32)))
         )
-        for mid, s, e, label, mtype in slices
-    ]
+        delta_e = float(
+            np.sqrt(
+                (float(np.mean(cur_lab[..., 0])) - float(np.mean(prev_lab[..., 0]))) ** 2
+                + (float(np.mean(cur_lab[..., 1])) - float(np.mean(prev_lab[..., 1]))) ** 2
+                + (float(np.mean(cur_lab[..., 2])) - float(np.mean(prev_lab[..., 2]))) ** 2
+            )
+        )
+        t_start = max(0, timestamps_ms[idx] - 1500)
+        t_end = min(dur, timestamps_ms[idx] + 1500)
+
+        if delta_e >= 8.0:
+            visual_events.append(
+                {
+                    "start_ms": t_start,
+                    "end_ms": t_end,
+                    "moment_type": "visual_cue",
+                    "ingredient_guess": "pan contents",
+                    "summary": f"Visual colour/texture shift observed (LAB ΔE={delta_e:.1f})",
+                }
+            )
+        elif motion_mag >= 6.0:
+            visual_events.append(
+                {
+                    "start_ms": t_start,
+                    "end_ms": t_end,
+                    "moment_type": "action",
+                    "ingredient_guess": "active addition / stirring",
+                    "summary": f"Active visual motion in pan (delta={motion_mag:.1f})",
+                }
+            )
+
+        prev_gray = cur_gray
+        prev_lab = cur_lab
+
+    # Ensure start, mid, and late timeline coverage even on calm simmer videos
+    if not visual_events and dur >= 3000:
+        for frac, label, mtype in (
+            (0.10, "Early pan prep & heating check", "action"),
+            (0.50, "Mid-cook visual mixture & technique check", "action"),
+            (0.90, "Late finish & visual readiness check", "visual_cue"),
+        ):
+            t_mid = int(dur * frac)
+            visual_events.append(
+                {
+                    "start_ms": max(0, t_mid - 1000),
+                    "end_ms": min(dur, t_mid + 1000),
+                    "moment_type": mtype,
+                    "ingredient_guess": "pan mixture",
+                    "summary": f"{label} ({t_mid / 1000.0:.1f}s)",
+                }
+            )
+
+    return frames_jpeg, visual_events, detected_utensils
 
 
 def run_local_pipeline_until_gate(
@@ -179,7 +195,7 @@ def run_local_pipeline_until_gate(
     transcript_json: dict[str, Any] | None = None,
     stage_delay_s: float = 0.0,
 ) -> dict[str, Any]:
-    """Run Stage A (FFmpeg + Whisper ASR + Dish Detection) -> Stage B (6-stage CV) -> Publish."""
+    """Run full-video pipeline: FFmpeg + ASR + Full-Timeline Scan + Open-Ended Bedrock + 6-Stage CV + Publish."""
     recipe_dir = LOCAL_MEDIA_ROOT / "recipes" / recipe_id
     recipe_dir.mkdir(parents=True, exist_ok=True)
     stages = init_pipeline_stages()
@@ -214,7 +230,7 @@ def run_local_pipeline_until_gate(
 
         _set_stage(
             store, recipe_id, stages, "TRANSCRIBE", "running",
-            "Transcribing spoken audio (Whisper / Transcribe)...", "TRANSCRIBING"
+            "Transcribing full audio stream (Whisper / Transcribe)...", "TRANSCRIBING"
         )
         asr_mode = "provided"
         asr_json = transcript_json
@@ -234,54 +250,49 @@ def run_local_pipeline_until_gate(
                     f"({asr_json.get('detected_language', 'multi')})"
                 )
             else:
-                asr_mode = "silent-video fallback" if not has_audio else "silent-audio fallback"
-                asr_json = build_dish_aware_fallback_transcript(
-                    meta["duration_ms"], user_title=user_title, filename=filename
-                )
+                asr_mode = "no-speech visual timeline" if not has_audio else "no spoken words detected"
+                asr_json = {
+                    "jobName": "no-speech-detected",
+                    "results": {"transcripts": [{"transcript": ""}], "items": []},
+                }
 
         if stage_delay_s:
             time.sleep(stage_delay_s)
-        _set_stage(store, recipe_id, stages, "TRANSCRIBE", "done", f"Word timestamps ready ({asr_mode})")
+        _set_stage(store, recipe_id, stages, "TRANSCRIBE", "done", f"Transcript state: {asr_mode}")
 
         _set_stage(
             store, recipe_id, stages, "DETECT_MOMENTS", "running",
-            "Detecting dish, ingredients, utensils & vague cues...", "ANALYZING"
+            "Scanning full video timeline (speech + silent visual transitions)...", "ANALYZING"
         )
         vision_agent = CulinaryInsightAgent(config=cfg)
         full_t = (asr_json.get("results", {}).get("transcripts") or [{}])[0].get("transcript", "")
-        moments = detect_moments_from_transcript(recipe_id, asr_json)
+        speech_moments = detect_moments_from_transcript(recipe_id, asr_json)
+
+        dur = max(int(meta.get("duration_ms", 0)), 3000)
+        timeline_frames, visual_events, detected_utensils = scan_full_video_timeline(
+            video_path=video_path,
+            duration_ms=dur,
+            max_samples=8,
+        )
 
         open_ended = None
-        if not cfg.use_mock_llm:
-            preview_dir = recipe_dir / "_overview_frames"
-            dur = max(int(meta.get("duration_ms", 0)), 4000)
-            preview = extract_moment_keyframes_and_clip(
-                video_path=video_path,
-                out_dir=preview_dir,
-                start_ms=0,
-                end_ms=dur,
-                duration_ms=dur,
-                num_frames=4,
-            )
-            preview_bytes = [fp.read_bytes() for fp in preview.get("frame_paths", [])]
-            decoded_prev = decode_jpeg_frames(preview_bytes[:1])
-            det_preview = [o.to_dict() for o in detect_culinary_objects(decoded_prev[0])] if decoded_prev else []
+        if not cfg.use_mock_llm and timeline_frames:
+            det_dicts = [{"label": lbl} for lbl in detected_utensils]
             open_ended = vision_agent.extract_open_ended_overview(
                 transcript_text=full_t,
-                representative_frames_bytes=preview_bytes,
+                representative_frames_bytes=timeline_frames,
                 filename=filename,
                 user_title=user_title,
-                detected_objects=det_preview,
-            )
-            moments = merge_open_ended_moments(
-                recipe_id=recipe_id,
-                rule_moments=moments,
-                multimodal_extraction=open_ended,
-                duration_ms=dur,
+                detected_objects=det_dicts,
             )
 
-        if not moments:
-            moments = _fallback_visual_moments(recipe_id, meta["duration_ms"], full_t)
+        moments = merge_open_ended_moments(
+            recipe_id=recipe_id,
+            base_moments=speech_moments,
+            multimodal_extraction=open_ended,
+            visual_timeline_events=visual_events,
+            duration_ms=dur,
+        )
 
         summary = build_extraction_summary(
             recipe_id,
@@ -291,6 +302,7 @@ def run_local_pipeline_until_gate(
             filename=filename,
             user_title=user_title,
             multimodal_extraction=open_ended,
+            detected_utensils=detected_utensils,
         )
         store.update_recipe(
             recipe_id,
@@ -298,7 +310,7 @@ def run_local_pipeline_until_gate(
         )
         _set_stage(
             store, recipe_id, stages, "DETECT_MOMENTS", "done",
-            f"Dish: {summary.dish_name} · {len(moments)} moments · {len(summary.vague_phrases)} vague phrases"
+            f"Dish: {summary.dish_name} · {len(moments)} full-timeline moments"
         )
         if stage_delay_s:
             time.sleep(stage_delay_s)
@@ -337,7 +349,7 @@ def run_local_pipeline_until_gate(
 
         _set_stage(
             store, recipe_id, stages, "VISION_READ", "running",
-            "Running MediaPipe, OpenCV segmentation & volume math..."
+            "Running CV (MediaPipe, YOLO/OpenCV, Pour Physics) + Multimodal Verification..."
         )
         recipe_meta = store.get_recipe(recipe_id) or {}
         family_id = recipe_meta.get("owner_id", "default_family")
@@ -405,7 +417,7 @@ def run_local_pipeline_until_gate(
             )
             _set_stage(
                 store, recipe_id, stages, "VISION_READ", "running",
-                f"CV analyzed {idx}/{len(moments)} moments ({m.ingredient_guess})"
+                f"Quantified {idx}/{len(moments)} moments ({m.ingredient_guess})"
             )
             if stage_delay_s:
                 time.sleep(stage_delay_s * 0.4)
@@ -414,9 +426,9 @@ def run_local_pipeline_until_gate(
 
         _set_stage(
             store, recipe_id, stages, "CONFIDENCE_GATE", "done",
-            f"{len(needs_human_ids)} sensory/uncertain cue(s) tagged honestly"
+            f"{len(needs_human_ids)} uncertain/sensory moment(s) flagged"
             if needs_human_ids
-            else "All moments high confidence"
+            else "All moments passed confidence check"
         )
 
         return resume_local_pipeline_publish(recipe_id=recipe_id, store=store, cfg=cfg, stages=stages)
@@ -431,7 +443,7 @@ def resume_local_pipeline_publish(
     cfg: AppConfig,
     stages: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Run Stage D (RecipeWriterAgent + Publish) once all moments are analyzed."""
+    """Run Stage D (RecipeWriterAgent + Guardrails + Publish) once all moments are analyzed."""
     recipe_meta = store.get_recipe(recipe_id) or {}
     active_stages = stages or [dict(s) for s in (recipe_meta.get("stages") or init_pipeline_stages())]
     _set_stage(
@@ -482,7 +494,7 @@ def resume_local_pipeline_publish(
         )
 
     summary_dict = recipe_meta.get("extraction_summary") or {}
-    dish_title = summary_dict.get("dish_name") or recipe_meta.get("title") or "Home-Style Recipe"
+    dish_title = summary_dict.get("dish_name") or recipe_meta.get("title") or "Uploaded Cooking Recipe"
     cooking_method = summary_dict.get("cooking_method") or "Andaaz Se — Culinary Computer Vision Recipe"
 
     writer = RecipeWriterAgent(config=cfg)

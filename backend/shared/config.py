@@ -41,7 +41,7 @@ def load_config() -> AppConfig:
         ),
         bedrock_guardrail_id=os.environ.get("BEDROCK_GUARDRAIL_ID") or None,
         bedrock_guardrail_version=os.environ.get("BEDROCK_GUARDRAIL_VERSION") or None,
-        use_mock_llm=os.environ.get("USE_MOCK_LLM", "true").lower() == "true",
+        use_mock_llm=os.environ.get("USE_MOCK_LLM", "false").lower() == "true",
         localstack_endpoint=os.environ.get("LOCALSTACK_ENDPOINT") or None,
         transcribe_vocab_name=os.environ.get(
             "TRANSCRIBE_VOCAB_NAME", "andaaz-se-hinglish-vocab"

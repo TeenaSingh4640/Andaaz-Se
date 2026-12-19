@@ -1,10 +1,21 @@
 import { useEffect, useRef, useState } from 'react'
-import { Film, RotateCcw, Scale, SlidersHorizontal, Trash2, UploadCloud } from 'lucide-react'
+import {
+  Crosshair,
+  Film,
+  Play,
+  RotateCcw,
+  Scale,
+  SlidersHorizontal,
+  Trash2,
+  UploadCloud,
+} from 'lucide-react'
 import {
   createUploadPresign,
   deleteRecipeData,
   fetchRecipeStatus,
+  resolveMediaUrl,
   startRecipePipeline,
+  subscribeToRecipeStream,
   uploadVideoToUrl,
   type AuthSession,
   type RecipeStatusResponse,
@@ -21,18 +32,36 @@ interface Props {
 
 const TERMINAL_STATUSES = new Set(['AWAITING_HUMAN_REVIEW', 'PUBLISHED', 'FAILED'])
 
+const UTENSIL_PRESETS: Array<{ label: string; cm: number; ml: number }> = [
+  { label: 'Medium Steel Katori', cm: 9.5, ml: 150 },
+  { label: 'Kadhai Rim', cm: 24.0, ml: 2000 },
+  { label: 'Flat Tawa', cm: 26.0, ml: 0 },
+  { label: 'Tablespoon', cm: 4.5, ml: 15 },
+  { label: 'Tadka Pan', cm: 11.5, ml: 250 },
+]
+
 export function UploadFlow({ session, onOpenPanCheck }: Props) {
   const [title, setTitle] = useState('')
   const [refName, setRefName] = useState('Medium Steel Katori')
   const [refVolume, setRefVolume] = useState(150)
+  const [refCm, setRefCm] = useState(9.5)
   const [useScaleWeights, setUseScaleWeights] = useState(false)
   const [mainItemName, setMainItemName] = useState('Primary Ingredient')
   const [carrotGrams, setCarrotGrams] = useState(500)
   const [milkMl, setMilkMl] = useState(500)
   const [sugarGrams, setSugarGrams] = useState(100)
   const [showCalibration, setShowCalibration] = useState(false)
+  const [lockFrame1First, setLockFrame1First] = useState(false)
   const [consentGiven, setConsentGiven] = useState(true)
   const [dragActive, setDragActive] = useState(false)
+
+  // Frame-1 Interactive Calibration State
+  const [pendingFile, setPendingFile] = useState<File | null>(null)
+  const [frame1DataUrl, setFrame1DataUrl] = useState<string | null>(null)
+  const [frame1Dims, setFrame1Dims] = useState<{ w: number; h: number }>({ w: 640, h: 360 })
+  const [bboxNorm, setBboxNorm] = useState<[number, number, number, number] | null>(null)
+  const [dragStartNorm, setDragStartNorm] = useState<[number, number] | null>(null)
+  const frameImgRef = useRef<HTMLImageElement | null>(null)
 
   const [activeRecipeId, setActiveRecipeId] = useState<string | null>(null)
   const [uploading, setUploading] = useState(false)
@@ -41,38 +70,82 @@ export function UploadFlow({ session, onOpenPanCheck }: Props) {
   const [error, setError] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
+  // Real-time Server-Sent Events (SSE) stream subscription
   useEffect(() => {
     if (!activeRecipeId) return
     const currentStatus = recipeState?.status
     if (currentStatus && TERMINAL_STATUSES.has(currentStatus)) return
 
-    let cancelled = false
-    const timer = window.setInterval(async () => {
-      try {
-        const next = await fetchRecipeStatus(session, activeRecipeId)
-        if (!cancelled) {
-          setRecipeState(next)
-          if (next.stages?.length) {
-            setLiveStages(next.stages)
-          }
-          if (next.status && TERMINAL_STATUSES.has(next.status)) {
-            window.clearInterval(timer)
-          }
+    return subscribeToRecipeStream(
+      session,
+      activeRecipeId,
+      (next) => {
+        setRecipeState(next)
+        if (next.stages?.length) {
+          setLiveStages(next.stages)
         }
-      } catch (err) {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : 'Status polling error')
-        }
-      }
-    }, 450)
-
-    return () => {
-      cancelled = true
-      window.clearInterval(timer)
-    }
+      },
+      (msg) => setError(msg)
+    )
   }, [activeRecipeId, recipeState?.status, session])
 
-  async function processFile(selectedFile: File) {
+  function extractFrame1ForCalibration(file: File) {
+    const objectUrl = URL.createObjectURL(file)
+    const video = document.createElement('video')
+    video.muted = true
+    video.playsInline = true
+    video.preload = 'auto'
+    video.src = objectUrl
+
+    const cleanup = () => URL.revokeObjectURL(objectUrl)
+    video.onloadeddata = () => {
+      video.currentTime = Math.min(0.2, Math.max(0, (video.duration || 1) * 0.05))
+    }
+    video.onseeked = () => {
+      const vw = video.videoWidth || 640
+      const vh = video.videoHeight || 360
+      const canvas = document.createElement('canvas')
+      canvas.width = vw
+      canvas.height = vh
+      const ctx = canvas.getContext('2d')
+      if (ctx) {
+        ctx.drawImage(video, 0, 0, vw, vh)
+        setFrame1DataUrl(canvas.toDataURL('image/jpeg', 0.85))
+        setFrame1Dims({ w: vw, h: vh })
+      }
+      cleanup()
+    }
+    video.onerror = cleanup
+  }
+
+  function handleSelectedFile(selectedFile: File) {
+    if (!consentGiven) {
+      setError('Please confirm family recording consent before uploading.')
+      return
+    }
+    const inferredTitle =
+      title.trim() ||
+      selectedFile.name
+        .replace(/\.[^.]+$/, '')
+        .replace(/[_-]+/g, ' ')
+        .trim() ||
+      'Home Cooking Recipe'
+    setTitle(inferredTitle)
+    setError(null)
+
+    if (lockFrame1First || showCalibration) {
+      setPendingFile(selectedFile)
+      setBboxNorm(null)
+      extractFrame1ForCalibration(selectedFile)
+      return
+    }
+    void processFile(selectedFile, null)
+  }
+
+  async function processFile(
+    selectedFile: File,
+    lockedBox: [number, number, number, number] | null
+  ) {
     if (!consentGiven) {
       setError('Please confirm family recording consent before uploading.')
       return
@@ -99,16 +172,19 @@ export function UploadFlow({ session, onOpenPanCheck }: Props) {
     ])
 
     try {
+      const useRef = Boolean(showCalibration || lockedBox)
       const presign = await createUploadPresign(session, {
         title: inferredTitle,
         filename: selectedFile.name,
         content_type: selectedFile.type || 'video/mp4',
         consent_given: consentGiven,
-        reference_object: showCalibration
+        reference_object: useRef
           ? {
               name: refName,
-              volume_ml: refVolume,
-              notes: 'Tagged in Frame 1',
+              volume_ml: refVolume > 0 ? refVolume : undefined,
+              expected_cm: refCm > 0 ? refCm : undefined,
+              bbox_norm: lockedBox || undefined,
+              notes: lockedBox ? 'User calibrated box in Frame 1' : 'Tagged in Frame 1',
             }
           : undefined,
         anchor_weights: useScaleWeights
@@ -121,6 +197,8 @@ export function UploadFlow({ session, onOpenPanCheck }: Props) {
       })
 
       await uploadVideoToUrl(session, presign.upload_url, selectedFile)
+      setPendingFile(null)
+      setFrame1DataUrl(null)
       setActiveRecipeId(presign.recipe_id)
 
       const started = await startRecipePipeline(session, presign.recipe_id, true)
@@ -139,6 +217,14 @@ export function UploadFlow({ session, onOpenPanCheck }: Props) {
     }
   }
 
+  function pointerToNorm(clientX: number, clientY: number): [number, number] {
+    const rect = frameImgRef.current?.getBoundingClientRect()
+    if (!rect || rect.width <= 0 || rect.height <= 0) return [0.5, 0.5]
+    const x = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width))
+    const y = Math.min(1, Math.max(0, (clientY - rect.top) / rect.height))
+    return [Number(x.toFixed(4)), Number(y.toFixed(4))]
+  }
+
   async function handleDelete() {
     if (!activeRecipeId) return
     try {
@@ -153,6 +239,9 @@ export function UploadFlow({ session, onOpenPanCheck }: Props) {
     setActiveRecipeId(null)
     setRecipeState(null)
     setLiveStages([])
+    setPendingFile(null)
+    setFrame1DataUrl(null)
+    setBboxNorm(null)
     setError(null)
     if (fileInputRef.current) {
       fileInputRef.current.value = ''
@@ -162,6 +251,17 @@ export function UploadFlow({ session, onOpenPanCheck }: Props) {
   const isProcessingOrDone = Boolean(activeRecipeId || uploading)
   const publishedRecipe =
     recipeState?.status === 'PUBLISHED' ? (recipeState.recipe as PublishedRecipe) : null
+  const rawVideoUrl = resolveMediaUrl(recipeState?.video_key, recipeState?.signed_urls)
+
+  const livePxSpan = bboxNorm
+    ? Math.round(
+        Math.max(
+          Math.abs(bboxNorm[2] - bboxNorm[0]) * frame1Dims.w,
+          Math.abs(bboxNorm[3] - bboxNorm[1]) * frame1Dims.h
+        )
+      )
+    : 0
+  const livePxPerCm = livePxSpan > 0 && refCm > 0 ? (livePxSpan / refCm).toFixed(2) : null
 
   return (
     <div className="space-y-6">
@@ -173,65 +273,196 @@ export function UploadFlow({ session, onOpenPanCheck }: Props) {
               Upload Any Recipe Video
             </h2>
             <p className="mx-auto mt-1.5 max-w-xl text-sm text-[#6B5447]">
-              Drop any home cooking video (e.g. <em>Gajar Ka Halwa</em>, <em>Dal Tadka</em>,{' '}
-              <em>Paneer Bhurji</em>, <em>Sarson Ka Saag</em> — MP4/MOV, up to 3 mins). Real
-              Computer Vision tracks hand landmarks, segments ingredients, and computes calibrated
-              gram ranges for phrases like{' '}
-              <span className="font-semibold italic text-[#9E3B1F]">“ek mutthi pyaaz”</span> or{' '}
-              <span className="font-semibold italic text-[#9E3B1F]">“thoda sa namak”</span>.
+              Drop any home cooking video in any cuisine or language (MP4/MOV, up to 3 mins).
+              Full-timeline Computer Vision &amp; Multimodal AI detect utensils, segment visual
+              portions, and extract calibrated recipe steps with honest uncertainty ranges.
             </p>
           </div>
 
-          <div
-            onDragOver={(e) => {
-              e.preventDefault()
-              setDragActive(true)
-            }}
-            onDragLeave={() => setDragActive(false)}
-            onDrop={(e) => {
-              e.preventDefault()
-              setDragActive(false)
-              const dropped = e.dataTransfer.files?.[0]
-              if (dropped) void processFile(dropped)
-            }}
-            onClick={() => fileInputRef.current?.click()}
-            className={`mt-6 flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-12 text-center transition ${
-              dragActive
-                ? 'border-[#9E3B1F] bg-amber-50/70'
-                : 'border-[#D9C0A3] bg-[#FBF6EE] hover:border-[#9E3B1F] hover:bg-[#F7EFE2]'
-            }`}
-          >
-            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[#9E3B1F] text-white shadow-sm">
-              <UploadCloud className="h-7 w-7" />
-            </div>
-            <p className="mt-4 text-base font-bold text-[#2D211B]">
-              Drop Dadi&apos;s video here, or click to browse
-            </p>
-            <p className="mt-1 flex items-center gap-1.5 text-xs text-[#6B5447]">
-              <Film className="h-3.5 w-3.5 text-[#9E3B1F]" />
-              MP4 or MOV · Up to 3 minutes · Processing starts automatically on upload
-            </p>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="video/mp4,video/quicktime,video/*"
-              className="hidden"
-              onChange={(e) => {
-                const f = e.target.files?.[0]
-                if (f) void processFile(f)
+          {!pendingFile ? (
+            <div
+              onDragOver={(e) => {
+                e.preventDefault()
+                setDragActive(true)
               }}
-            />
-          </div>
+              onDragLeave={() => setDragActive(false)}
+              onDrop={(e) => {
+                e.preventDefault()
+                setDragActive(false)
+                const dropped = e.dataTransfer.files?.[0]
+                if (dropped) handleSelectedFile(dropped)
+              }}
+              onClick={() => fileInputRef.current?.click()}
+              className={`mt-6 flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-12 text-center transition ${
+                dragActive
+                  ? 'border-[#9E3B1F] bg-amber-50/70'
+                  : 'border-[#D9C0A3] bg-[#FBF6EE] hover:border-[#9E3B1F] hover:bg-[#F7EFE2]'
+              }`}
+            >
+              <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[#9E3B1F] text-white shadow-sm">
+                <UploadCloud className="h-7 w-7" />
+              </div>
+              <p className="mt-4 text-base font-bold text-[#2D211B]">
+                Drop Dadi&apos;s video here, or click to browse
+              </p>
+              <p className="mt-1 flex items-center gap-1.5 text-xs text-[#6B5447]">
+                <Film className="h-3.5 w-3.5 text-[#9E3B1F]" />
+                MP4 or MOV · Up to 3 minutes · Real-time SSE CV streaming
+              </p>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="video/mp4,video/quicktime,video/*"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0]
+                  if (f) handleSelectedFile(f)
+                }}
+              />
+            </div>
+          ) : (
+            /* Interactive "Click / Draw Utensil in Frame 1" Visual Scale Tool */
+            <div className="mt-6 rounded-2xl border border-[#D8BE9F] bg-[#FBF6EE] p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Crosshair className="h-4 w-4 text-[#9E3B1F]" />
+                  <div>
+                    <h3 className="text-sm font-bold text-[#2D211B]">
+                      Frame-1 Visual Utensil Scale Calibrator
+                    </h3>
+                    <p className="text-[11px] text-[#6B5447]">
+                      Drag a box (or click center) over the {refName} in Frame 1 to lock exact
+                      px/cm before processing.
+                    </p>
+                  </div>
+                </div>
+                {livePxPerCm && (
+                  <span className="rounded-full bg-emerald-100 px-3 py-1 font-mono text-xs font-bold text-emerald-900">
+                    Locked: {livePxSpan}px / {refCm}cm = {livePxPerCm} px/cm
+                  </span>
+                )}
+              </div>
+
+              <div className="mt-3 flex flex-wrap gap-1.5">
+                {UTENSIL_PRESETS.map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => {
+                      setRefName(preset.label)
+                      setRefCm(preset.cm)
+                      if (preset.ml > 0) setRefVolume(preset.ml)
+                    }}
+                    className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                      refName === preset.label
+                        ? 'bg-[#9E3B1F] text-white'
+                        : 'bg-white text-[#5B4538] ring-1 ring-[#DEC9B2] hover:bg-amber-50'
+                    }`}
+                  >
+                    {preset.label} ({preset.cm}cm)
+                  </button>
+                ))}
+              </div>
+
+              {frame1DataUrl && (
+                <div className="relative mt-3 select-none overflow-hidden rounded-xl border border-[#D8BE9F] bg-black">
+                  <img
+                    ref={frameImgRef}
+                    src={frame1DataUrl}
+                    alt="Frame 1 preview for utensil calibration"
+                    draggable={false}
+                    onMouseDown={(e) => {
+                      const pt = pointerToNorm(e.clientX, e.clientY)
+                      setDragStartNorm(pt)
+                      setBboxNorm([pt[0], pt[1], pt[0], pt[1]])
+                    }}
+                    onMouseMove={(e) => {
+                      if (!dragStartNorm) return
+                      const pt = pointerToNorm(e.clientX, e.clientY)
+                      setBboxNorm([
+                        Math.min(dragStartNorm[0], pt[0]),
+                        Math.min(dragStartNorm[1], pt[1]),
+                        Math.max(dragStartNorm[0], pt[0]),
+                        Math.max(dragStartNorm[1], pt[1]),
+                      ])
+                    }}
+                    onMouseUp={(e) => {
+                      if (!dragStartNorm) return
+                      const pt = pointerToNorm(e.clientX, e.clientY)
+                      const dx = Math.abs(pt[0] - dragStartNorm[0])
+                      const dy = Math.abs(pt[1] - dragStartNorm[1])
+                      if (dx < 0.025 && dy < 0.025) {
+                        // Single click convenience: center a clean square around click point
+                        const half = 0.1
+                        setBboxNorm([
+                          Math.max(0, pt[0] - half),
+                          Math.max(0, pt[1] - half),
+                          Math.min(1, pt[0] + half),
+                          Math.min(1, pt[1] + half),
+                        ])
+                      }
+                      setDragStartNorm(null)
+                    }}
+                    className="max-h-72 w-full cursor-crosshair object-contain"
+                  />
+                  {bboxNorm && (
+                    <div
+                      className="pointer-events-none absolute border-2 border-sky-400 bg-sky-400/20"
+                      style={{
+                        left: `${bboxNorm[0] * 100}%`,
+                        top: `${bboxNorm[1] * 100}%`,
+                        width: `${(bboxNorm[2] - bboxNorm[0]) * 100}%`,
+                        height: `${(bboxNorm[3] - bboxNorm[1]) * 100}%`,
+                      }}
+                    >
+                      <span className="absolute -top-5 left-0 rounded bg-sky-500 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+                        {refName} ({refCm}cm)
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={resetUpload}
+                  className="rounded-xl border border-[#DEC9B2] bg-white px-3.5 py-2 text-xs font-semibold text-[#5B4538] hover:bg-[#FBF6EE]"
+                >
+                  Choose Different Video
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void processFile(pendingFile, bboxNorm)}
+                  className="inline-flex items-center gap-2 rounded-xl bg-[#9E3B1F] px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-[#822F17]"
+                >
+                  <Play className="h-4 w-4" />
+                  {bboxNorm ? 'Start Analysis with Frame-1 Lock' : 'Start Analysis Now'}
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-xs text-[#5B4538]">
-            <label className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={consentGiven}
-                onChange={(e) => setConsentGiven(e.target.checked)}
-              />
-              <span>Family consent confirmed for private processing (Delete anytime)</span>
-            </label>
+            <div className="flex flex-wrap items-center gap-4">
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={consentGiven}
+                  onChange={(e) => setConsentGiven(e.target.checked)}
+                />
+                <span>Family consent confirmed</span>
+              </label>
+              <label className="flex items-center gap-1.5 font-semibold text-[#9E3B1F]">
+                <input
+                  type="checkbox"
+                  checked={lockFrame1First}
+                  onChange={(e) => setLockFrame1First(e.target.checked)}
+                />
+                <Crosshair className="h-3.5 w-3.5" />
+                <span>Preview Frame 1 to calibrate utensil first</span>
+              </label>
+            </div>
 
             <button
               type="button"
@@ -239,13 +470,13 @@ export function UploadFlow({ session, onOpenPanCheck }: Props) {
               className="inline-flex items-center gap-1.5 rounded-lg border border-[#DEC9B2] bg-white px-3 py-1.5 font-semibold text-[#5B4538] hover:bg-[#FBF6EE]"
             >
               <SlidersHorizontal className="h-3.5 w-3.5 text-[#9E3B1F]" />
-              {showCalibration ? 'Hide Optional Scale Calibration' : 'Optional: Reference Object & Scale Weights'}
+              {showCalibration ? 'Hide Scale Options' : 'Optional: Title & Scale Weights'}
             </button>
           </div>
 
           {showCalibration && (
-            <div className="mt-4 grid gap-3 rounded-2xl border border-[#EFE3D2] bg-[#FBF6EE] p-4 sm:grid-cols-2">
-              <label className="block text-xs font-semibold text-[#5B4538] sm:col-span-2">
+            <div className="mt-4 grid gap-3 rounded-2xl border border-[#EFE3D2] bg-[#FBF6EE] p-4 sm:grid-cols-3">
+              <label className="block text-xs font-semibold text-[#5B4538] sm:col-span-3">
                 Recipe Title
                 <input
                   type="text"
@@ -255,11 +486,21 @@ export function UploadFlow({ session, onOpenPanCheck }: Props) {
                 />
               </label>
               <label className="block text-xs font-semibold text-[#5B4538]">
-                Frame-1 Reference Object
+                Frame-1 Reference Utensil
                 <input
                   type="text"
                   value={refName}
                   onChange={(e) => setRefName(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-[#DEC9B2] bg-white px-3 py-2 text-sm"
+                />
+              </label>
+              <label className="block text-xs font-semibold text-[#5B4538]">
+                Utensil Span (cm)
+                <input
+                  type="number"
+                  step="0.5"
+                  value={refCm}
+                  onChange={(e) => setRefCm(Number(e.target.value))}
                   className="mt-1 w-full rounded-xl border border-[#DEC9B2] bg-white px-3 py-2 text-sm"
                 />
               </label>
@@ -272,7 +513,7 @@ export function UploadFlow({ session, onOpenPanCheck }: Props) {
                   className="mt-1 w-full rounded-xl border border-[#DEC9B2] bg-white px-3 py-2 text-sm"
                 />
               </label>
-              <div className="grid grid-cols-3 gap-2 sm:col-span-2">
+              <div className="grid grid-cols-3 gap-2 sm:col-span-3">
                 <label className="col-span-3 flex items-center gap-2 text-xs font-semibold text-[#5B4538]">
                   <input
                     type="checkbox"
@@ -332,7 +573,7 @@ export function UploadFlow({ session, onOpenPanCheck }: Props) {
         </section>
       )}
 
-      {/* Automatic Transition Straight Into Live Extraction & Deep Details */}
+      {/* Automatic Transition Straight Into Live SSE Extraction & Deep Details */}
       {isProcessingOrDone && (
         <div className="space-y-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -383,6 +624,7 @@ export function UploadFlow({ session, onOpenPanCheck }: Props) {
                 summary={recipeState?.extraction_summary}
                 moments={recipeState?.moments || []}
                 signedUrls={recipeState?.signed_urls}
+                videoUrl={rawVideoUrl}
               />
             )}
 

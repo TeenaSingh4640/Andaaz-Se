@@ -63,6 +63,22 @@ export interface ReferenceObject {
   weight_g?: number | null
   frame_index: number
   notes?: string | null
+  bbox_norm?: number[] | null
+  expected_cm?: number | null
+}
+
+export interface RecipeLibraryItem {
+  recipe_id: string
+  title: string
+  subtitle?: string
+  cuisine?: string
+  status: string
+  is_demo: boolean
+  created_at?: string
+  moments_count: number
+  ingredients_count: number
+  steps_count: number
+  ingredients: RecipeIngredient[]
 }
 
 export interface AnchorWeight {
@@ -173,6 +189,8 @@ export interface CVTelemetryData {
     max_grams: number
     household_equivalent: string
     cv_uncertainty_score: number
+    density_source?: string
+    density_range_g_cm3?: number[]
     math_summary: string
   }
   pan_state?: {
@@ -216,6 +234,7 @@ export interface MomentAnalysisCard {
   vision: {
     moment_id: string
     spoken_phrase: string
+    english_translation?: string | null
     ingredient: string
     action: string
     gesture_analysis: GestureAnalysis
@@ -229,6 +248,8 @@ export interface MomentAnalysisCard {
     visual_cue: { description: string; best_frame_index: number }
     sound_cue?: string | null
     time_cue_seconds?: number | null
+    heat_flame_level?: string | null
+    prep_note?: string | null
     camera_blind_cue?: string | null
     confidence: ConfidenceLevel
     evidence: string[]

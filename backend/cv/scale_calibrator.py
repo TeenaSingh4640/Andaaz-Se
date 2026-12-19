@@ -97,8 +97,28 @@ def calibrate_spatial_scale(
             detector_backend="mediapipe_hands",
         )
 
-    # 2. Known Kitchen Utensil Anchor via Zero-Shot ONNX / Multi-Scale Geometric Detector
+    # 1.5 Exact User Frame-1 Box Lock (Interactive "Click Utensil in Frame 1" calibration)
+    bbox_norm = (reference_object or {}).get("bbox_norm")
     ref_name = (reference_object or {}).get("name", "").lower()
+    if bbox_norm and isinstance(bbox_norm, (list, tuple)) and len(bbox_norm) == 4 and frames_bgr:
+        fh, fw = frames_bgr[0].shape[:2]
+        bw_px = abs(float(bbox_norm[2]) - float(bbox_norm[0])) * fw
+        bh_px = abs(float(bbox_norm[3]) - float(bbox_norm[1])) * fh
+        span_px = round(max(bw_px, bh_px), 2)
+        if span_px >= 12.0:
+            expected_cm = float((reference_object or {}).get("expected_cm") or resolve_utensil_cm(ref_name))
+            px_per_cm = round(span_px / max(expected_cm, 1.0), 3)
+            return ScaleCalibration(
+                px_per_cm=max(px_per_cm, 1.0),
+                basis="utensil_anchor",
+                reference_label=(reference_object or {}).get("name") or "Frame-1 User Utensil Lock",
+                reference_cm=expected_cm,
+                reference_px=span_px,
+                scale_uncertainty=0.06,
+                detector_backend="user_frame1_bbox_lock",
+            )
+
+    # 2. Known Kitchen Utensil Anchor via Zero-Shot ONNX / Multi-Scale Geometric Detector
     objs = list(detected_objects) if detected_objects else []
     if not objs:
         for frame in frames_bgr[:3]:

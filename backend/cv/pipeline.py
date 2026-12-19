@@ -78,6 +78,8 @@ class CVTelemetry:
                 "max_grams": self.volumetric.max_grams,
                 "household_equivalent": self.volumetric.household_equivalent,
                 "cv_uncertainty_score": self.volumetric.cv_uncertainty_score,
+                "density_source": self.volumetric.density_source,
+                "density_range_g_cm3": list(self.volumetric.density_range_g_cm3),
                 "math_summary": self.volumetric.math_summary,
             },
             "pan_state": {

@@ -5,6 +5,7 @@ import type {
   PipelineStage,
   PollyAudioResponse,
   PublishedRecipe,
+  RecipeLibraryItem,
   VideoExtractionSummary,
 } from './types'
 
@@ -116,7 +117,13 @@ export async function createUploadPresign(
     filename: string
     content_type: string
     consent_given: boolean
-    reference_object?: { name: string; volume_ml?: number; notes?: string }
+    reference_object?: {
+      name: string
+      volume_ml?: number
+      notes?: string
+      bbox_norm?: number[]
+      expected_cm?: number
+    }
     anchor_weights: Array<{ ingredient: string; total_amount: number; unit: string }>
   }
 ): Promise<{ recipe_id: string; video_key: string; upload_url: string }> {
@@ -179,10 +186,86 @@ export interface RecipeStatusResponse {
   status: string
   error?: string | null
   stages: PipelineStage[]
+  video_key?: string | null
   extraction_summary?: VideoExtractionSummary | null
   pending_moment_ids: string[]
   moments: MomentAnalysisCard[]
   signed_urls: Record<string, string>
+}
+
+export async function fetchRecipeLibrary(
+  session: AuthSession
+): Promise<{ recipes: RecipeLibraryItem[] }> {
+  const res = await fetch(`${API_BASE}/recipes`, {
+    headers: buildHeaders(session, false),
+  })
+  if (!res.ok) {
+    throw new Error(`Failed to fetch recipe library (${res.status})`)
+  }
+  return res.json()
+}
+
+export function subscribeToRecipeStream(
+  session: AuthSession,
+  recipeId: string,
+  onUpdate: (data: RecipeStatusResponse) => void,
+  onError: (msg: string) => void
+): () => void {
+  if (typeof window !== 'undefined' && typeof EventSource !== 'undefined') {
+    const uidParam = session.userId ? `?uid=${encodeURIComponent(session.userId)}` : ''
+    const es = new EventSource(
+      `${API_BASE}/recipes/${encodeURIComponent(recipeId)}/stream${uidParam}`
+    )
+    es.onmessage = (evt) => {
+      try {
+        const parsed = JSON.parse(evt.data) as RecipeStatusResponse
+        onUpdate(parsed)
+        if (
+          parsed.status === 'PUBLISHED' ||
+          parsed.status === 'AWAITING_HUMAN_REVIEW' ||
+          parsed.status === 'FAILED'
+        ) {
+          es.close()
+        }
+      } catch {
+        // Ignore malformed heartbeat chunk
+      }
+    }
+    es.onerror = () => {
+      es.close()
+      void fetchRecipeStatus(session, recipeId)
+        .then(onUpdate)
+        .catch((err) =>
+          onError(err instanceof Error ? err.message : 'Stream connection interrupted')
+        )
+    }
+    return () => es.close()
+  }
+
+  let cancelled = false
+  const timer = globalThis.setInterval(async () => {
+    try {
+      const next = await fetchRecipeStatus(session, recipeId)
+      if (!cancelled) {
+        onUpdate(next)
+        if (
+          next.status === 'PUBLISHED' ||
+          next.status === 'AWAITING_HUMAN_REVIEW' ||
+          next.status === 'FAILED'
+        ) {
+          globalThis.clearInterval(timer)
+        }
+      }
+    } catch (err) {
+      if (!cancelled) {
+        onError(err instanceof Error ? err.message : 'Status polling error')
+      }
+    }
+  }, 450)
+  return () => {
+    cancelled = true
+    globalThis.clearInterval(timer)
+  }
 }
 
 export async function fetchRecipeStatus(

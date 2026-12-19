@@ -27,12 +27,12 @@ from backend.shared.schemas import (
 )
 
 RECIPE_WRITER_SYSTEM_PROMPT = (
-    "You are the RecipeWriterAgent for 'Andaaz Se — Winter Recipes from Dadi'. "
-    "Generate a beginner-proof winter recipe strictly from the verified moments provided. "
+    "You are the RecipeWriterAgent for 'Andaaz Se — Culinary Computer Vision Analyzer'. "
+    "Generate a clear, beginner-proof recipe strictly from the verified moments provided across any dish or cuisine. "
     "Rules: "
-    "1) Include ONLY ingredients, quantities, cues, and actions present in verified moments—never invent quantities. "
+    "1) Include ONLY ingredients, quantities, cues, heat/flame notes, and actions present in verified moments—never invent quantities. "
     "2) Every ingredient must carry its numeric min-max range, unit, approx_household_equivalent, source, confidence, trust_badge, and moment_id. "
-    "3) Every step must copy the exact transcript_snippet, start_ms, end_ms, and clip_key from its moment. "
+    "3) Every step must copy the exact transcript_snippet, english_translation, start_ms, end_ms, and clip_key from its moment. "
     "4) Any camera-blind sensory cue (smell/taste/heat) MUST keep 'Ask Dadi' in ask_dadi_cue and surface any family note. "
     "5) Never include medical, dietary, or health claims. "
     "Always call verify_grounding before returning the final JSON."
@@ -195,7 +195,7 @@ class RecipeWriterAgent:
                 step_title = f"Add {vm.vision.ingredient}"
             elif vm.vision.action == "check":
                 instruction = (
-                    f"Watch the kadhai closely: {vm.vision.visual_cue.description}."
+                    f"Watch the cooking pan closely: {vm.vision.visual_cue.description}."
                 )
                 step_title = f"Look for this: {vm.vision.ingredient}"
             else:
@@ -217,7 +217,10 @@ class RecipeWriterAgent:
                     title=step_title,
                     instruction=instruction,
                     hinglish_cue=vm.moment.spoken_text,
+                    english_translation=vm.vision.english_translation or vm.moment.english_translation,
                     visual_cue_description=vm.vision.visual_cue.description,
+                    heat_flame_level=vm.vision.heat_flame_level or vm.moment.heat_flame_level,
+                    sound_cue=vm.vision.sound_cue,
                     moment_id=vm.moment.moment_id,
                     transcript_snippet=vm.moment.spoken_text,
                     start_ms=vm.moment.start_ms,

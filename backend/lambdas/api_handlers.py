@@ -17,7 +17,7 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
 from backend.agents.vision_agent import VisionAnalyzerAgent
@@ -79,7 +79,10 @@ def extract_principal_from_headers(
         return family_principal(str(claims["sub"]))
     cfg = load_config()
     lowered = {k.lower(): v for k, v in headers.items()}
-    if cfg.use_mock_llm and lowered.get("x-demo-user-id"):
+    allow_local_dev = not os.getenv("AWS_LAMBDA_FUNCTION_NAME") and os.getenv(
+        "ALLOW_LOCAL_DEMO_HEADER", "true"
+    ).lower() == "true"
+    if (cfg.use_mock_llm or allow_local_dev) and lowered.get("x-demo-user-id"):
         return family_principal(lowered["x-demo-user-id"])
     return guest_principal()
 
@@ -97,7 +100,7 @@ def _enforce(
 
 
 class CreateUploadRequest(BaseModel):
-    title: str = "Dadi's Winter Recipe"
+    title: str = "Uploaded Cooking Recipe"
     filename: str = "cooking_video.mp4"
     content_type: str = "video/mp4"
     consent_given: bool = True
@@ -324,44 +327,87 @@ class AndaazSeService:
         ).allowed
 
         signed_urls: dict[str, str] = {}
+        raw_video_key = rec.get("video_key")
         if can_view_video:
+            moment_keys: list[str] = []
+            if raw_video_key:
+                moment_keys.append(str(raw_video_key))
+            for m in moments:
+                inner = m.get("moment", m)
+                moment_keys.extend(list(inner.get("keyframe_keys", [])))
+                if inner.get("clip_key"):
+                    moment_keys.append(str(inner["clip_key"]))
+                if inner.get("annotated_frame_key"):
+                    moment_keys.append(str(inner["annotated_frame_key"]))
+
             if not self.cfg.use_mock_llm or self.cfg.localstack_endpoint:
                 s3 = make_boto_client("s3", self.cfg)
-                for m in moments:
-                    inner = m.get("moment", m)
-                    for key in (
-                        list(inner.get("keyframe_keys", []))
-                        + ([inner["clip_key"]] if inner.get("clip_key") else [])
-                        + ([inner["annotated_frame_key"]] if inner.get("annotated_frame_key") else [])
-                    ):
-                        signed_urls[key] = s3.generate_presigned_url(
-                            "get_object",
-                            Params={"Bucket": self.cfg.s3_bucket, "Key": key},
-                            ExpiresIn=900,
-                        )
+                for key in moment_keys:
+                    signed_urls[key] = s3.generate_presigned_url(
+                        "get_object",
+                        Params={"Bucket": self.cfg.s3_bucket, "Key": key},
+                        ExpiresIn=900,
+                    )
             else:
                 prefix = f"recipes/{recipe_id}/"
-                for m in moments:
-                    inner = m.get("moment", m)
-                    for key in (
-                        list(inner.get("keyframe_keys", []))
-                        + ([inner["clip_key"]] if inner.get("clip_key") else [])
-                        + ([inner["annotated_frame_key"]] if inner.get("annotated_frame_key") else [])
-                    ):
-                        rel = key[len(prefix) :] if key.startswith(prefix) else key
-                        qs = _sign_local_media_query(recipe_id, rec["owner_id"], rel)
-                        signed_urls[key] = f"/api/recipes/{recipe_id}/media/{rel}?{qs}"
+                for key in moment_keys:
+                    rel = key[len(prefix) :] if key.startswith(prefix) else key
+                    qs = _sign_local_media_query(recipe_id, rec["owner_id"], rel)
+                    signed_urls[key] = f"/api/recipes/{recipe_id}/media/{rel}?{qs}"
 
         return {
             "recipe": rec.get("published_recipe") or rec,
             "status": rec.get("status"),
             "error": rec.get("error"),
             "stages": rec.get("stages", []),
+            "video_key": raw_video_key if can_view_video else None,
             "extraction_summary": rec.get("extraction_summary"),
             "pending_moment_ids": rec.get("pending_moment_ids", []),
             "moments": moments if can_view_video else [],
             "signed_urls": signed_urls,
         }
+
+    def list_recipes(self, principal: AuthPrincipal) -> dict[str, Any]:
+        """List accessible demo + user recipes for Recipe Library & Comparison."""
+        demo = build_demo_bundle()
+        demo_rec = demo["recipe"]
+        items: list[dict[str, Any]] = [
+            {
+                "recipe_id": demo_rec["recipe_id"],
+                "title": demo_rec["title"],
+                "subtitle": demo_rec.get("subtitle", ""),
+                "cuisine": (demo.get("extraction_summary") or {}).get("cuisine", "North Indian Winter"),
+                "status": "PUBLISHED",
+                "is_demo": True,
+                "created_at": demo_rec.get("created_at", ""),
+                "moments_count": demo_rec.get("moments_count", 0),
+                "ingredients_count": len(demo_rec.get("ingredients", [])),
+                "ingredients": demo_rec.get("ingredients", []),
+                "steps_count": len(demo_rec.get("steps", [])),
+            }
+        ]
+        if principal.principal_id and principal.principal_id != "guest":
+            for rec in self.store.list_recipes(owner_id=principal.principal_id):
+                if rec.get("is_demo"):
+                    continue
+                pub = rec.get("published_recipe") or {}
+                summary = rec.get("extraction_summary") or {}
+                items.append(
+                    {
+                        "recipe_id": rec["recipe_id"],
+                        "title": pub.get("title") or rec.get("title") or "Untitled Recipe",
+                        "subtitle": pub.get("subtitle") or summary.get("cooking_method", ""),
+                        "cuisine": summary.get("cuisine", "Home Cooking"),
+                        "status": rec.get("status", "UPLOADED"),
+                        "is_demo": False,
+                        "created_at": rec.get("created_at", ""),
+                        "moments_count": pub.get("moments_count") or len(self.store.get_moments(rec["recipe_id"])),
+                        "ingredients_count": len(pub.get("ingredients", [])),
+                        "ingredients": pub.get("ingredients", []),
+                        "steps_count": len(pub.get("steps", [])),
+                    }
+                )
+        return {"recipes": items}
 
     def submit_hitl_confirmation(
         self,
@@ -603,7 +649,7 @@ class AndaazSeService:
 
 def create_app(store: RecipeStore | None = None, config: AppConfig | None = None) -> FastAPI:
     """Create FastAPI app for local development and tests."""
-    app = FastAPI(title="Andaaz Se — Winter Recipes from Dadi")
+    app = FastAPI(title="Andaaz Se — Culinary Computer Vision Analyzer")
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -681,12 +727,66 @@ def create_app(store: RecipeStore | None = None, config: AppConfig | None = None
             principal = extract_principal_from_headers(dict(request.headers))
         try:
             target = svc.resolve_private_media_path(principal, recipe_id, asset_path)
-            media_type = "video/mp4" if target.suffix == ".mp4" else "image/jpeg"
+            suf = target.suffix.lower()
+            media_type = (
+                "video/mp4"
+                if suf == ".mp4"
+                else "video/quicktime"
+                if suf == ".mov"
+                else "video/webm"
+                if suf == ".webm"
+                else "image/jpeg"
+            )
             return FileResponse(path=target, media_type=media_type)
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/recipes")
+    def list_recipes(request: Request) -> dict[str, Any]:
+        principal = extract_principal_from_headers(dict(request.headers))
+        return svc.list_recipes(principal)
+
+    @app.get("/recipes/{recipe_id}/stream")
+    def stream_recipe(recipe_id: str, request: Request) -> StreamingResponse:
+        uid = request.query_params.get("uid", "")
+        allow_local_dev = not os.getenv("AWS_LAMBDA_FUNCTION_NAME") and os.getenv(
+            "ALLOW_LOCAL_DEMO_HEADER", "true"
+        ).lower() == "true"
+        if (svc.cfg.use_mock_llm or allow_local_dev) and uid:
+            principal = family_principal(uid)
+        else:
+            principal = extract_principal_from_headers(dict(request.headers))
+
+        def _event_gen():
+            last_payload = ""
+            terminal = {"AWAITING_HUMAN_REVIEW", "PUBLISHED", "FAILED"}
+            deadline = time.time() + 120.0
+            while time.time() < deadline:
+                try:
+                    snap = svc.get_recipe_status(principal, recipe_id)
+                except PermissionError as exc:
+                    yield f"event: error\ndata: {json.dumps({'detail': str(exc)})}\n\n"
+                    return
+                except KeyError as exc:
+                    yield f"event: error\ndata: {json.dumps({'detail': str(exc)})}\n\n"
+                    return
+
+                payload = json.dumps(snap, ensure_ascii=False, default=str)
+                if payload != last_payload:
+                    yield f"data: {payload}\n\n"
+                    last_payload = payload
+
+                if snap.get("status") in terminal:
+                    return
+                time.sleep(0.22)
+
+        return StreamingResponse(
+            _event_gen(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     @app.get("/recipes/{recipe_id}")
     def get_recipe(recipe_id: str, request: Request) -> dict[str, Any]:

@@ -194,7 +194,7 @@ def recipe_generate_handler(
     writer = RecipeWriterAgent(config=cfg)
     published = writer.write_recipe(
         recipe_id=recipe_id,
-        title=recipe_meta.get("title", "Dadi's Gajar Ka Halwa"),
+        title=recipe_meta.get("title", "Uploaded Cooking Recipe"),
         owner_id=recipe_meta.get("owner_id", "family_owner"),
         verified_moments=verified_moments,
         reference_object=ref_obj,

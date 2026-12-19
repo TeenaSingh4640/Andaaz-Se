@@ -29,27 +29,33 @@ from backend.shared.schemas import (
 )
 
 OPEN_ENDED_EXTRACTION_PROMPT = (
-    "You are an expert Culinary Multimodal Analyst examining keyframes and an ASR transcript "
-    "from ANY home cooking video (Indian, Hinglish, Italian, South Indian, Mughlai, Asian, etc.). "
-    "From the video frames and transcript, extract the exact dish_name (even if unlisted or misspelled), "
-    "cuisine, concise cooking_method, complete ingredients list, visible utensils (kadhai, tawa, saucepan, "
-    "colander, bowl, ladle, etc.), sequential cooking_stages, and any notable open_ended_moments where an "
-    "ingredient, pour, or cooking cue happens visually even if speech was brief. Return ONLY valid JSON."
+    "You are a Principal Multimodal Culinary Analyst inspecting full-timeline video frames and an ASR "
+    "transcript from ANY cooking video worldwide (any cuisine, any language, any dish). "
+    "Infer the exact dish_name, cuisine, concise cooking_method, complete ingredients list, "
+    "visible cookware/utensils, sequential cooking_stages, and EVERY event across the full timeline—"
+    "including silent visual additions/stirring where nothing is spoken aloud, explicit measurements, "
+    "vague gestures/quantifiers in any language or dialect, heat/flame changes, durations, visual state "
+    "transitions, and camera-blind smell/taste cues. Translate any non-English or code-switched cue cleanly "
+    "into english_translation. Never assume or invent dishes not supported by video frames or speech. "
+    "Return ONLY valid JSON."
 )
 
 VISION_SYSTEM_PROMPT = (
     "You are the CulinaryInsightAgent analysing ordered keyframes + Computer Vision telemetry "
-    "from a home cooking video of ANY dish (e.g., masala dosa, biryani, pasta, sambar, pav bhaji, gajar ka halwa). "
-    "You receive: (a) spoken Hinglish/Hindi/English words around this timestamp, "
-    "(b) CV-annotated visual proof image + 4–6 chronological keyframes, "
-    "(c) CV scale calibration (px_per_cm), detected utensils, temporal pour physics, and mass interval, "
-    "(d) known reference object and pre-cook anchor weights, and (e) saved Dadi personal units. "
+    "from a home cooking video of ANY dish in any language or cuisine. "
+    "You receive: (a) spoken words around this timestamp (or a silent visual event label), "
+    "(b) CV-annotated visual proof image + up to 6 chronological keyframes, "
+    "(c) CV scale calibration (px_per_cm), detected utensils, temporal pour physics, "
+    "open-ended bulk density bounds, and audio-visual sizzle/steam telemetry, "
+    "(d) optional reference object and pre-cook anchor weights, and (e) optional saved household units. "
     "Return ONLY valid JSON matching the schema. "
-    "Rules: visually read the frames directly to verify ingredient identity, hand/utensil action, and dish state; "
-    "NEVER rely only on speech—if the video shows a different ingredient, extra scoops, or a heavy pour while "
-    "speech says 'thoda sa' or 'ek chutki', set conflicts_with_speech=true and explain why in speech_mismatch_reason; "
-    "NEVER invent a single exact number—always output a numeric range; list visual & CV evidence; "
-    "if occluded, blurry, or unobservable (like smell/taste), set confidence='low' and ask a clear Hindi/English question. "
+    "Rules: visually read the frames directly to verify ingredient identity, utensil/hand action, heat/flame level, "
+    "and food state; always provide english_translation of spoken_phrase; "
+    "NEVER rely blindly on speech—if the frames show a different ingredient, extra scoops, or a heavy pour while "
+    "speech implies a small amount, set conflicts_with_speech=true and explain why in speech_mismatch_reason; "
+    "NEVER invent a single exact number—always output a numeric [min, max] range; "
+    "if visual evidence is occluded, blurry, density is uncertain, or the cue is camera-blind (smell/taste/heat feel), "
+    "lower confidence to 'low' and set needs_human=true with a clear question_for_human. "
     "Never give medical or health advice."
 )
 
@@ -118,8 +124,8 @@ class CulinaryInsightAgent:
                 )
             }
         ]
-        for idx, frame_b in enumerate(representative_frames_bytes[:4]):
-            content_blocks.append({"text": f"Sampled Video Frame #{idx + 1}:"})
+        for idx, frame_b in enumerate(representative_frames_bytes[:8]):
+            content_blocks.append({"text": f"Timeline Frame #{idx + 1}:"})
             content_blocks.append({"image": {"format": "jpeg", "source": {"bytes": frame_b}}})
 
         result = agent(content_blocks)
@@ -177,7 +183,7 @@ class CulinaryInsightAgent:
     ) -> VisionMomentAnalysis:
         """Analyze keyframes + CV telemetry for a moment and return strict VisionMomentAnalysis."""
         if self.cfg.use_mock_llm:
-            return self._mock_analyze_moment(
+            out = self._mock_analyze_moment(
                 moment=moment,
                 frames_bytes=frames_bytes,
                 reference_object=reference_object,
@@ -186,6 +192,11 @@ class CulinaryInsightAgent:
                 cv_telemetry=cv_telemetry,
                 mock_override=mock_override,
             )
+            if not out.english_translation:
+                out.english_translation = moment.english_translation or moment.spoken_text
+            if not out.heat_flame_level and moment.heat_flame_level:
+                out.heat_flame_level = moment.heat_flame_level
+            return out
 
         agent = self._build_bedrock_vision_agent(VisionMomentAnalysis, VISION_SYSTEM_PROMPT)
         context_payload = {
@@ -193,7 +204,9 @@ class CulinaryInsightAgent:
             "recipe_id": moment.recipe_id,
             "family_id": family_id,
             "spoken_phrase": moment.spoken_text,
+            "english_translation_hint": moment.english_translation,
             "ingredient_guess": moment.ingredient_guess,
+            "heat_flame_hint": moment.heat_flame_level,
             "moment_type": moment.type,
             "start_ms": moment.start_ms,
             "end_ms": moment.end_ms,

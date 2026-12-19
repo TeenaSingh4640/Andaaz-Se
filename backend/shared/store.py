@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import threading
 from typing import Any, Protocol
 
@@ -14,6 +15,7 @@ from backend.shared.config import AppConfig, load_config
 class RecipeStore(Protocol):
     def save_recipe(self, item: dict[str, Any]) -> None: ...
     def get_recipe(self, recipe_id: str) -> dict[str, Any] | None: ...
+    def list_recipes(self, owner_id: str | None = None) -> list[dict[str, Any]]: ...
     def update_recipe(self, recipe_id: str, updates: dict[str, Any]) -> None: ...
     def save_moment(self, item: dict[str, Any]) -> None: ...
     def get_moments(self, recipe_id: str) -> list[dict[str, Any]]: ...
@@ -40,6 +42,13 @@ class InMemoryRecipeStore:
         with self._lock:
             rec = self.recipes.get(recipe_id)
             return dict(rec) if rec else None
+
+    def list_recipes(self, owner_id: str | None = None) -> list[dict[str, Any]]:
+        with self._lock:
+            items = [dict(r) for r in self.recipes.values()]
+        if owner_id is not None:
+            items = [r for r in items if r.get("owner_id") == owner_id or r.get("is_demo")]
+        return sorted(items, key=lambda r: str(r.get("updated_at") or r.get("created_at") or ""), reverse=True)
 
     def update_recipe(self, recipe_id: str, updates: dict[str, Any]) -> None:
         with self._lock:
@@ -91,6 +100,13 @@ class DynamoRecipeStore:
     def get_recipe(self, recipe_id: str) -> dict[str, Any] | None:
         resp = self.recipes_table.get_item(Key={"recipe_id": recipe_id})
         return resp.get("Item")
+
+    def list_recipes(self, owner_id: str | None = None) -> list[dict[str, Any]]:
+        resp = self.recipes_table.scan()
+        items = list(resp.get("Items", []))
+        if owner_id is not None:
+            items = [r for r in items if r.get("owner_id") == owner_id or r.get("is_demo")]
+        return sorted(items, key=lambda r: str(r.get("updated_at") or r.get("created_at") or ""), reverse=True)
 
     def update_recipe(self, recipe_id: str, updates: dict[str, Any]) -> None:
         if not updates:
@@ -154,11 +170,16 @@ def get_store(store: RecipeStore | None = None) -> RecipeStore:
         return store
     if _DEFAULT_STORE is None:
         cfg = load_config()
-        if cfg.use_mock_llm and not cfg.localstack_endpoint and cfg.recipes_table == "AndaazSeRecipes":
-            # In pure local unit tests without LocalStack/AWS table env, use InMemoryRecipeStore unless overridden
-            _DEFAULT_STORE = InMemoryRecipeStore()
-        else:
+        use_dynamo = (
+            os.environ.get("STORE_BACKEND", "").lower() == "dynamo"
+            or bool(cfg.localstack_endpoint)
+            or bool(os.environ.get("AWS_LAMBDA_FUNCTION_NAME"))
+            or cfg.recipes_table != "AndaazSeRecipes"
+        )
+        if use_dynamo:
             _DEFAULT_STORE = DynamoRecipeStore(cfg)
+        else:
+            _DEFAULT_STORE = InMemoryRecipeStore()
     return _DEFAULT_STORE
 
 

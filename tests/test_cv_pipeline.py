@@ -73,10 +73,12 @@ def test_pan_analyzer_detects_browning_and_sharpest_frame():
     assert metrics.best_frame_index != 1  # skips blurred frame
 
 
-def test_recipe_agnostic_dal_tadka_moments_and_cv_agent():
+def test_recipe_agnostic_dal_tadka_moments_and_cv_agent(monkeypatch):
     from backend.agents.vision_agent import CulinaryInsightAgent
     from backend.lambdas.moment_detector import detect_moments_from_transcript
     from backend.shared.config import load_config
+
+    monkeypatch.setenv("USE_MOCK_LLM", "true")
 
     dal_transcript = {
         "results": {
@@ -188,9 +190,12 @@ def test_pau_bajji_dish_inference_and_fallback_never_hardcodes_halwa(tmp_path: P
     assert st.status_code == 200
 
     res = client.get(f"/recipes/{rid}", headers=hdr).json()
-    assert res["extraction_summary"]["dish_name"] == "Pav Bhaji"
-    assert res["recipe"]["title"] == "Pav Bhaji"
+    assert res["extraction_summary"]["dish_name"] == "pau bajji"
+    assert res["recipe"]["title"] == "pau bajji"
+    # Silent video emits zero fabricated speech words yet still scans the full visual timeline
+    assert res["extraction_summary"]["full_transcript"] == ""
     assert "gajar" not in res["extraction_summary"]["full_transcript"].lower()
+    assert len(res["moments"]) >= 3
     client.delete(f"/recipes/{rid}", headers=hdr)
 
 
@@ -319,9 +324,9 @@ def test_audio_visual_sizzle_and_steam_detection(tmp_path):
 def test_hinglish_whisper_prompt_conditioning_and_devanagari_normalization():
     from backend.lambdas.local_asr import HINGLISH_CULINARY_PROMPT, normalize_hinglish_token
 
-    assert "tadka" in HINGLISH_CULINARY_PROMPT
-    assert "pav bhaji" in HINGLISH_CULINARY_PROMPT
-    assert "dosa" in HINGLISH_CULINARY_PROMPT
+    assert "utensils" in HINGLISH_CULINARY_PROMPT
+    assert "ingredients" in HINGLISH_CULINARY_PROMPT
+    assert "simmering" in HINGLISH_CULINARY_PROMPT
     assert normalize_hinglish_token("थोड़ा") == "thoda"
     assert normalize_hinglish_token("मुट्ठी") == "mutthi"
     assert normalize_hinglish_token("नमक।") == "namak"
@@ -364,11 +369,12 @@ def test_open_ended_unlisted_dish_and_category_density():
     assert "Crispy Masala Dosa" in summary.dish_name
 
 
-def test_speech_vs_vision_mismatch_flagged():
+def test_speech_vs_vision_mismatch_flagged(monkeypatch):
     from backend.agents.vision_agent import CulinaryInsightAgent
     from backend.shared.config import load_config
     from backend.shared.schemas import DetectedMoment
 
+    monkeypatch.setenv("USE_MOCK_LLM", "true")
     agent = CulinaryInsightAgent(config=load_config())
     moment = DetectedMoment(
         moment_id="m_001",
@@ -462,3 +468,90 @@ def test_live_bedrock_mode_open_ended_extraction_and_guardrails(monkeypatch):
     assert summary.cuisine == "Mughlai / Hyderabadi"
     assert summary.extraction_mode == "bedrock_multimodal"
     assert "basmati rice" in summary.ingredients_mentioned
+
+
+def test_frame1_bbox_norm_calibration_locks_px_per_cm():
+    from backend.cv.hand_tracker import HandObservation
+    from backend.cv.scale_calibrator import calibrate_spatial_scale
+
+    frame = np.full((360, 480, 3), (40, 40, 40), dtype=np.uint8)
+    no_hand = [HandObservation(0, False, 0.0, [], [], 0.0, 0.0, 0.5, (100, 100, 300, 300), (240, 180))]
+    # User draws box spanning 25% width (120px) over 9.5cm steel katori => ~12.63 px/cm
+    cal = calibrate_spatial_scale(
+        [frame],
+        no_hand,
+        reference_object={
+            "name": "Medium Steel Katori",
+            "expected_cm": 9.5,
+            "bbox_norm": [0.25, 0.2, 0.50, 0.5],
+        },
+    )
+    assert cal.basis == "utensil_anchor"
+    assert cal.detector_backend == "user_frame1_bbox_lock"
+    assert cal.reference_px == 120.0
+    assert abs(cal.px_per_cm - round(120.0 / 9.5, 3)) < 0.01
+    assert cal.scale_uncertainty == 0.06
+
+
+def test_recipe_library_and_sse_stream_endpoints(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from backend.lambdas.api_handlers import create_app
+    from backend.shared.config import load_config
+    from backend.shared.store import InMemoryRecipeStore
+
+    store = InMemoryRecipeStore()
+    store.save_recipe(
+        {
+            "recipe_id": "rec_lib_test",
+            "title": "Masala Dosa",
+            "owner_id": "fam_lib",
+            "is_demo": False,
+            "is_published": True,
+            "status": "PUBLISHED",
+            "video_key": "recipes/rec_lib_test/raw/dosa.mp4",
+            "stages": [],
+            "extraction_summary": {"dish_name": "Masala Dosa", "cuisine": "South Indian"},
+            "published_recipe": {
+                "recipe_id": "rec_lib_test",
+                "title": "Masala Dosa",
+                "subtitle": "Crisp fermented batter on cast-iron tawa",
+                "ingredients": [],
+                "steps": [],
+                "moments_count": 2,
+            },
+        }
+    )
+    monkeypatch.setenv("USE_MOCK_LLM", "true")
+    client = TestClient(create_app(store=store, config=load_config()))
+    hdr = {"x-demo-user-id": "fam_lib"}
+
+    lib = client.get("/recipes", headers=hdr)
+    assert lib.status_code == 200
+    titles = [r["title"] for r in lib.json()["recipes"]]
+    assert "Masala Dosa" in titles
+
+    status_res = client.get("/recipes/rec_lib_test", headers=hdr).json()
+    assert status_res["video_key"] == "recipes/rec_lib_test/raw/dosa.mp4"
+    assert status_res["video_key"] in status_res["signed_urls"]
+
+    with client.stream("GET", "/recipes/rec_lib_test/stream?uid=fam_lib") as sse:
+        assert sse.status_code == 200
+        body = "".join(sse.iter_text())
+        assert "data:" in body
+        assert '"status": "PUBLISHED"' in body
+
+
+def test_open_ended_conservative_density_and_live_default(monkeypatch):
+    from backend.cv.volume_mass import lookup_ingredient_density
+    from backend.shared.config import load_config
+
+    monkeypatch.delenv("USE_MOCK_LLM", raising=False)
+    cfg = load_config()
+    assert cfg.use_mock_llm is False
+
+    novel = lookup_ingredient_density("toasted nori flakes with yuzu")
+    assert novel["density_source"] == "conservative_open_ended"
+    assert novel["density_min"] <= 0.45
+    assert novel["density_max"] >= 0.95
+    assert novel["density_uncertainty_penalty"] >= 0.15

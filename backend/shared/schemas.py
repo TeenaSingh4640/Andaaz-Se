@@ -69,6 +69,7 @@ class VisionMomentAnalysis(BaseModel):
 
     moment_id: str = Field(min_length=1)
     spoken_phrase: str = Field(min_length=1)
+    english_translation: str | None = None
     ingredient: str = Field(min_length=1)
     action: MomentAction
     gesture_analysis: GestureAnalysis
@@ -76,6 +77,8 @@ class VisionMomentAnalysis(BaseModel):
     visual_cue: VisualCue
     sound_cue: str | None = None
     time_cue_seconds: float | None = Field(default=None, ge=0)
+    heat_flame_level: str | None = None
+    prep_note: str | None = None
     camera_blind_cue: str | None = None
     confidence: ConfidenceLevel
     evidence: list[str] = Field(min_length=1)
@@ -121,6 +124,8 @@ class ReferenceObject(BaseModel):
     weight_g: float | None = Field(default=None, gt=0)
     frame_index: int = Field(default=0, ge=0)
     notes: str | None = None
+    bbox_norm: list[float] | None = None  # [x1, y1, x2, y2] normalized 0..1 on Frame 1
+    expected_cm: float | None = Field(default=None, gt=0)
 
 
 class AnchorWeight(BaseModel):
@@ -152,8 +157,10 @@ class DetectedMoment(BaseModel):
     start_ms: int = Field(ge=0)
     end_ms: int = Field(ge=0)
     spoken_text: str = Field(min_length=1)
+    english_translation: str | None = None
     matched_phrase: str | None = None
     ingredient_guess: str = Field(min_length=1)
+    heat_flame_level: str | None = None
     type: MomentType
     is_camera_blind: bool = False
     camera_blind_reason: str | None = None
@@ -171,13 +178,18 @@ class DetectedMoment(BaseModel):
 
 
 class OpenEndedMomentCandidate(BaseModel):
-    """Open-ended culinary moment inferred visually/textually by multimodal LLM."""
+    """Open-ended culinary moment inferred visually/textually across any language or silent video."""
 
     approx_timestamp_s: float = Field(ge=0.0)
+    end_timestamp_s: float | None = Field(default=None, ge=0.0)
     spoken_or_visual_cue: str = Field(min_length=1)
+    english_translation: str | None = None
     ingredient: str = Field(min_length=1)
     utensil: str | None = None
+    heat_flame_level: str | None = None
     moment_type: MomentType = "action"
+    is_camera_blind: bool = False
+    camera_blind_reason: str | None = None
 
 
 class OpenEndedRecipeExtraction(BaseModel):
@@ -271,7 +283,10 @@ class RecipeStep(BaseModel):
     title: str = Field(min_length=1)
     instruction: str = Field(min_length=1)
     hinglish_cue: str | None = None
+    english_translation: str | None = None
     visual_cue_description: str = Field(min_length=1)
+    heat_flame_level: str | None = None
+    sound_cue: str | None = None
     moment_id: str = Field(min_length=1)
     transcript_snippet: str = Field(min_length=1)
     start_ms: int = Field(ge=0)
@@ -286,11 +301,11 @@ class RecipeStep(BaseModel):
 
 
 class PublishedRecipe(BaseModel):
-    """Complete Winter Recipes from Dadi output artifact."""
+    """Complete Andaaz Se grounded recipe output artifact."""
 
     recipe_id: str = Field(min_length=1)
     title: str = Field(min_length=1)
-    subtitle: str = "Winter Recipes from Dadi"
+    subtitle: str = "Andaaz Se — Culinary Computer Vision Recipe"
     owner_id: str = Field(min_length=1)
     is_demo: bool = False
     status: RecipeStatus = "PUBLISHED"

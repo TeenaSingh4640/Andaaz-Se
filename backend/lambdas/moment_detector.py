@@ -1,4 +1,4 @@
-"""Stage A: Recipe-agnostic Hinglish moment detection, dish inference, and VideoExtractionSummary."""
+"""Stage A: Open-ended, recipe-agnostic timeline segmentation & multimodal extraction builder."""
 
 from __future__ import annotations
 
@@ -6,272 +6,47 @@ import re
 from typing import Any
 
 from backend.shared.config import load_config
-from backend.shared.schemas import (
-    DetectedMoment,
-    MomentType,
-    OpenEndedRecipeExtraction,
-    VideoExtractionSummary,
-)
+from backend.shared.schemas import DetectedMoment, MomentType, OpenEndedRecipeExtraction, VideoExtractionSummary
 from backend.shared.store import RecipeStore, get_store
 
-QUANTITY_PHRASES = (
-    "thoda sa",
-    "bas itna sa",
-    "bas itna",
-    "ek mutthi",
-    "ek katori",
-    "ek chamach",
-    "ek cup",
-    "chutki bhar",
-    "andaaz se",
-    "itna sa",
-    "thoda aur",
-    "aise",
-    "a little",
-    "little bit",
-    "a pinch",
-    "pinch of",
-    "a handful",
-    "handful of",
-    "a splash",
-    "splash of",
-    "drizzle of",
-    "half cup",
-    "one cup",
-    "one spoon",
-    "two spoons",
-    "one ladle",
+# Structural (non-recipe-specific) linguistic cues used only to tag pause-segmented ASR clauses
+_SENSORY_BLIND_REGEX = re.compile(
+    r"\b(aroma|smell|fragrance|scent|taste|tasting|savor|khushboo|mehak|chakh|heat\s*feel|aanch\s*mehsoos)\b",
+    re.IGNORECASE,
+)
+_VISUAL_CUE_REGEX = re.compile(
+    r"\b(until|turn(?:s|ed)?|color|colour|golden|brown|crisp|thick|reduce|simmer|boil|bubbl|foam|separat|soft|translucent|char|gloss|jab\s+tak|rang|ho\s+jaye|alag\s+ho|sukh\s+jaye|dikhe)\b",
+    re.IGNORECASE,
+)
+_TIME_HEAT_REGEX = re.compile(
+    r"\b(\d+\s*(?:sec|secs|second|seconds|min|mins|minute|minutes|hour|hr)|low\s*flame|medium\s*flame|high\s*flame|simmer|low\s*heat|medium\s*heat|high\s*heat|dheemi|tez\s*aanch|thodi\s*der)\b",
+    re.IGNORECASE,
+)
+_QUANTIFIER_REGEX = re.compile(
+    r"\b(\d+(?:\.\d+)?|half|quarter|one|two|three|some|little|bit|pinch|handful|splash|drizzle|dash|spoon|tsp|tbsp|cup|bowl|ladle|katori|chamach|chamcha|mutthi|chutki|thoda|itna|bas\s+itna|andaaz|aise)\b",
+    re.IGNORECASE,
+)
+_ACTION_CUE_REGEX = re.compile(
+    r"\b(add|pour|mix|stir|fold|toss|whip|whisk|beat|knead|roast|fry|saute|sauté|sear|simmer|boil|steam|bake|grill|garnish|sprinkle|drizzle|temper|mash|chop|grate|blend|drain|coat|spread|flip|heat|dalo|daal\s*do|milao|bhuno|pakao|seko|tadka)\b",
+    re.IGNORECASE,
 )
 
-CUE_PHRASES = (
-    "jab tak",
-    "ho jaye",
-    "rang badal jaye",
-    "golden brown",
-    "khushboo aaye",
-    "ghee alag ho jaye",
-    "tel alag ho jaye",
-    "sukh jaye",
-    "aise na dikhe",
-    "tak bhuno",
-    "until soft",
-    "until golden",
-    "oil separates",
-)
-
-TIME_PHRASES = (
-    "10 minute",
-    "5 minute",
-    "minute",
-    "minutes",
-    "thodi der",
-    "dheemi aanch",
-    "tej aanch",
-    "low flame",
-    "medium flame",
-)
-
-ACTION_VERBS = (
-    "dalo",
-    "daal do",
-    "milao",
-    "bhuno",
-    "pakao",
-    "mash",
-    "mash karo",
-    "seko",
-    "tadka",
-    "mix",
-    "stir",
-    "roast",
-    "add",
-    "pour",
-    "drizzle",
-    "sprinkle",
-    "simmer",
-    "boil",
-    "toss",
-    "spread",
-    "fold",
-    "whisk",
-    "saute",
-    "fry",
-    "temper",
-    "garnish",
-)
-
-CAMERA_BLIND_MARKERS = (
-    "khushboo",
-    "mehak",
-    "aroma",
-    "smell",
-    "taste",
-    "chakh",
-    "meetha check",
-    "aanch mehsoos",
-)
-
-INGREDIENT_KEYWORDS = {
-    "pav": "pav (bread rolls)",
-    "pau": "pav (bread rolls)",
-    "bhaji": "bhaji vegetables",
-    "makkhan": "butter (makkhan)",
-    "butter": "butter (makkhan)",
-    "tamatar": "tamatar (tomatoes)",
-    "tomato": "tamatar (tomatoes)",
-    "aloo": "aloo (potatoes)",
-    "potato": "aloo (potatoes)",
-    "matar": "matar (green peas)",
-    "peas": "matar (green peas)",
-    "shimla": "shimla mirch (capsicum)",
-    "capsicum": "shimla mirch (capsicum)",
-    "masala": "masala blend",
-    "adrak": "adrak-lahsun (ginger-garlic)",
-    "lahsun": "lahsun (garlic)",
-    "ginger": "adrak (ginger)",
-    "garlic": "lahsun (garlic)",
-    "nimbu": "nimbu (lemon)",
-    "lemon": "nimbu (lemon)",
-    "pyaaz": "pyaaz (onions)",
-    "onion": "pyaaz (onions)",
-    "namak": "namak (salt)",
-    "salt": "namak (salt)",
-    "haldi": "haldi (turmeric)",
-    "mirch": "mirch (chilli)",
-    "jeera": "jeera (cumin)",
-    "dhania": "dhania (coriander)",
-    "paneer": "paneer",
-    "dal": "dal (lentils)",
-    "sarson": "sarson (mustard greens)",
-    "tel": "tel (cooking oil)",
-    "oil": "tel (cooking oil)",
-    "gajar": "gajar (carrots)",
-    "carrot": "gajar (carrots)",
-    "khoya": "khoya (mawa)",
-    "mawa": "khoya (mawa)",
-    "elaichi": "elaichi (cardamom)",
-    "ghee": "ghee",
-    "doodh": "milk (doodh)",
-    "milk": "milk (doodh)",
-    "cheeni": "sugar (cheeni)",
-    "sugar": "sugar (cheeni)",
-    "pista": "pistachios (pista)",
-    "badam": "almonds (badam)",
-    "kishmish": "raisins (kishmish)",
-    "kaju": "cashews (kaju)",
-    "kadhai": "kadhai mixture",
+# Functional grammar words excluded when pulling structural noun phrases from spoken clauses
+_GRAMMAR_STOPWORDS = {
+    "the", "a", "an", "and", "or", "with", "into", "in", "on", "to", "for", "of", "from",
+    "until", "it", "this", "that", "these", "some", "little", "bit", "about", "roughly",
+    "more", "less", "very", "well", "slowly", "gently", "evenly", "now", "then", "next",
+    "first", "finally", "half", "quarter", "one", "two", "three", "pinch", "handful",
+    "splash", "drizzle", "dash", "spoon", "ladle", "cup", "bowl", "golden", "brown",
+    "soft", "ready", "heat", "flame", "medium", "low", "high", "minute", "minutes",
+    "second", "seconds", "add", "pour", "mix", "stir", "fold", "toss", "whisk", "roast",
+    "fry", "saute", "simmer", "boil", "steam", "bake", "grill", "garnish", "sprinkle",
+    "temper", "mash", "chop", "grate", "blend", "spread", "flip",
+    "ek", "do", "teen", "thoda", "sa", "si", "se", "aur", "mutthi", "chutki", "bhar",
+    "bas", "itna", "andaaz", "aise", "dalo", "daal", "milao", "bhuno", "pakao", "karo",
+    "seko", "jab", "tak", "ho", "jaye", "na", "ab", "yahan", "yeh", "mein", "me", "ke",
+    "ka", "ki", "ko", "katori", "chamach", "chamcha", "dheemi", "tej", "aanch", "der",
 }
-
-UTENSIL_KEYWORDS = (
-    "tawa",
-    "dosa tawa",
-    "masher",
-    "cooker",
-    "pressure cooker",
-    "kadhai",
-    "handi",
-    "wok",
-    "skillet",
-    "saucepan",
-    "pan",
-    "pot",
-    "katori",
-    "chamcha",
-    "chamach",
-    "parat",
-    "kalchi",
-    "ladle",
-    "whisk",
-    "spatula",
-    "colander",
-    "bowl",
-    "spoon",
-    "kaddukas",
-)
-
-DISH_PATTERNS: list[tuple[tuple[str, ...], str, str]] = [
-    (
-        ("pav", "pau", "bhaji", "bhajji", "masher"),
-        "Pav Bhaji",
-        "Boiled vegetables mashed on a buttered tawa with onions, tomatoes & pav bhaji masala, served with toasted pav",
-    ),
-    (
-        ("gajar", "halwa", "khoya", "mawa"),
-        "Gajar Ka Halwa",
-        "Grated carrots roasted in ghee, simmered in milk, and finished with khoya & cardamom",
-    ),
-    (
-        ("dal", "tadka", "jeera"),
-        "Dal Tadka",
-        "Simmered lentils tempered with sizzling ghee, cumin, onions, tomatoes & spices",
-    ),
-    (
-        ("paneer", "bhurji"),
-        "Paneer Bhurji",
-        "Crumbled paneer sautéed with onions, tomatoes, turmeric & green chillies",
-    ),
-    (
-        ("sarson", "saag", "makki"),
-        "Sarson Ka Saag",
-        "Slow-simmered mustard greens finished with ginger-garlic & ghee tempering",
-    ),
-    (
-        ("aloo", "paratha"),
-        "Aloo Paratha",
-        "Spiced mashed potato stuffed into whole-wheat flatbread and roasted on a tawa",
-    ),
-    (
-        ("chole", "chana"),
-        "Punjabi Chole",
-        "Spiced chickpea curry simmered with onion-tomato masala & aromatic tempering",
-    ),
-]
-
-
-def infer_dish_name_and_method(
-    full_text: str,
-    filename: str = "",
-    user_title: str = "",
-    ingredients: list[str] | None = None,
-) -> tuple[str, str]:
-    """Infer what dish is being cooked and how from speech + filename + title + ingredients."""
-    clean_file = re.sub(r"[_\-.]+", " ", filename.rsplit(".", 1)[0]).strip()
-    combined = f"{user_title} {clean_file} {full_text}".lower()
-
-    # Check explicit Pav/Pau Bhaji aliases (e.g. "pau bajji", "pav bhaji", "pao bhaji")
-    if re.search(r"\b(pav|pau|pao)\s*(bhaji|bhajji|bajji|baji)\b", combined) or (
-        "bhaji" in combined and ("tawa" in combined or "mash" in combined or "butter" in combined or "makkhan" in combined)
-    ):
-        return (
-            "Pav Bhaji",
-            "Spiced vegetables mashed on a buttered tawa with onions, tomatoes & masala, served with toasted pav",
-        )
-
-    best_dish: tuple[int, str, str] | None = None
-    for keywords, dish_name, method in DISH_PATTERNS:
-        hits = sum(1 for kw in keywords if re.search(rf"\b{re.escape(kw)}\b", combined))
-        if hits > 0 and (best_dish is None or hits > best_dish[0]):
-            best_dish = (hits, dish_name, method)
-
-    if best_dish is not None:
-        return best_dish[1], best_dish[2]
-
-    # If the user gave a specific custom title (not generic default), preserve it
-    generic_titles = {"", "dadi's winter recipe", "home cooking recipe", "dadi's recipe"}
-    if user_title.strip().lower() not in generic_titles:
-        ing_preview = ", ".join((ingredients or [])[:4]) or "home-style ingredients"
-        return user_title.strip(), f"Cooked in pan/tawa using {ing_preview}"
-
-    if clean_file and not re.match(r"^(video|vid|img|clip|dadi|cooking|recipe)\d*$", clean_file.lower()):
-        pretty = clean_file.title()
-        ing_preview = ", ".join((ingredients or [])[:4]) or "detected ingredients"
-        return pretty, f"Prepared using {ing_preview}"
-
-    if ingredients:
-        lead = ingredients[0].split("(")[0].strip().title()
-        return f"Home-Style {lead} Dish", f"Cooked with {', '.join(ingredients[:4])}"
-
-    return "Home-Style Cooking Recipe", "Prepared from uploaded cooking video"
 
 
 def extract_word_tokens(transcribe_json: dict[str, Any]) -> list[dict[str, Any]]:
@@ -300,191 +75,230 @@ def extract_word_tokens(transcribe_json: dict[str, Any]) -> list[dict[str, Any]]
     return words
 
 
-NON_INGREDIENT_STOPWORDS = {
-    "thoda", "sa", "ek", "mutthi", "chutki", "bhar", "bas", "itna", "andaaz", "se",
-    "dalo", "daal", "do", "milao", "bhuno", "pakao", "karo", "seko", "aur",
-    "jab", "tak", "ho", "jaye", "aise", "na", "ab", "yahan", "yeh", "mein", "me",
-    "ke", "ka", "ki", "ko", "the", "a", "an", "some", "little", "bit", "of", "in",
-    "into", "to", "until", "is", "are", "add", "pour", "mix", "stir", "roast",
-    "boil", "simmer", "toss", "spread", "fold", "whisk", "drizzle", "sprinkle",
-    "garnish", "fry", "saute", "pan", "tawa", "kadhai", "bowl", "spoon", "ladle",
-    "cup", "katori", "minute", "minutes", "der", "flame", "heat", "dheemi", "tej",
-    "aanch", "golden", "brown", "soft", "ready", "now", "then", "well", "slowly",
-}
-
-
-def _extract_open_ended_noun_phrase(text: str) -> str | None:
-    """Extract an unlisted ingredient noun phrase (e.g. 'dosa batter', 'parmesan', 'curry leaves')."""
-    tokens = re.findall(r"[a-zA-Z]+(?:-[a-zA-Z]+)?", text.lower())
-    filtered: list[str] = []
+def _extract_clause_noun_phrase(text: str) -> str:
+    """Dynamically extract up to a 2-word content noun phrase from any speech clause."""
+    tokens = re.findall(r"[^\W\d_]+(?:-[^\W\d_]+)?", text.lower(), flags=re.UNICODE)
+    nouns: list[str] = []
     for tok in tokens:
-        if tok in NON_INGREDIENT_STOPWORDS or len(tok) <= 2:
-            if filtered:
+        if tok in _GRAMMAR_STOPWORDS or len(tok) <= 2:
+            if nouns:
                 break
             continue
-        filtered.append(tok)
-        if len(filtered) >= 2:
+        nouns.append(tok)
+        if len(nouns) >= 2:
             break
-    if filtered:
-        return " ".join(filtered)
+    return " ".join(nouns) if nouns else "cooking ingredient"
+
+
+def _classify_camera_blind(clause_text: str) -> tuple[bool, str | None]:
+    match = _SENSORY_BLIND_REGEX.search(clause_text)
+    if match:
+        marker = match.group(0)
+        return True, f"Sensory cue '{marker}' cannot be observed cleanly on camera alone"
+    return False, None
+
+
+def _classify_clause_moment(clause_text: str) -> tuple[MomentType, str | None]:
+    """Determine moment type and matched structural marker for any culinary utterance."""
+    if _SENSORY_BLIND_REGEX.search(clause_text) or _VISUAL_CUE_REGEX.search(clause_text):
+        m = _SENSORY_BLIND_REGEX.search(clause_text) or _VISUAL_CUE_REGEX.search(clause_text)
+        return "visual_cue", (m.group(0) if m else None)
+    q_match = _QUANTIFIER_REGEX.search(clause_text)
+    if q_match:
+        return "quantity", q_match.group(0)
+    t_match = _TIME_HEAT_REGEX.search(clause_text)
+    if t_match:
+        return "time", t_match.group(0)
+    a_match = _ACTION_CUE_REGEX.search(clause_text)
+    if a_match:
+        return "action", a_match.group(0)
+    return "action", None
+
+
+def _extract_heat_hint(clause_text: str) -> str | None:
+    lower = clause_text.lower()
+    if any(k in lower for k in ("high heat", "high flame", "tej aanch", "boil", "sear")):
+        return "High heat"
+    if any(k in lower for k in ("low heat", "low flame", "simmer", "dheemi", "gentle")):
+        return "Low / gentle heat"
+    if any(k in lower for k in ("medium heat", "medium flame", "madhyam")):
+        return "Medium heat"
     return None
 
 
-def _guess_ingredient(window_text: str, focus_text: str | None = None) -> str:
-    for candidate in ([focus_text] if focus_text else []) + [window_text]:
-        lower = candidate.lower()
-        for kw, canonical in INGREDIENT_KEYWORDS.items():
-            if re.search(rf"\b{re.escape(kw)}\b", lower):
-                return canonical
-    # Open-ended noun extraction when not present in pre-listed dictionary
-    for candidate in ([focus_text] if focus_text else []) + [window_text]:
-        open_guess = _extract_open_ended_noun_phrase(candidate)
-        if open_guess:
-            return open_guess
-    return "pan mixture"
+def infer_dish_name_and_method(
+    full_text: str,
+    filename: str = "",
+    user_title: str = "",
+    ingredients: list[str] | None = None,
+    multimodal_extraction: OpenEndedRecipeExtraction | None = None,
+) -> tuple[str, str]:
+    """Infer dish name & cooking style dynamically without any hardcoded dish regex tables."""
+    if multimodal_extraction is not None and multimodal_extraction.dish_name.strip():
+        return multimodal_extraction.dish_name.strip(), multimodal_extraction.cooking_method.strip()
 
+    generic_titles = {
+        "",
+        "home cooking recipe",
+        "uploaded cooking recipe",
+        "home-style recipe",
+        "recipe",
+    }
+    if user_title.strip().lower() not in generic_titles:
+        ing_preview = ", ".join((ingredients or [])[:4]) or "observed kitchen ingredients"
+        return user_title.strip(), f"Prepared dynamically using {ing_preview}"
 
-def merge_open_ended_moments(
-    recipe_id: str,
-    rule_moments: list[DetectedMoment],
-    multimodal_extraction: OpenEndedRecipeExtraction | None,
-    duration_ms: int = 0,
-) -> list[DetectedMoment]:
-    """Merge regex-detected transcript moments with open-ended visual/text moments from Bedrock."""
-    merged = list(rule_moments)
-    if multimodal_extraction is None or not multimodal_extraction.open_ended_moments:
-        return merged
+    clean_file = re.sub(r"[_\-.]+", " ", filename.rsplit(".", 1)[0]).strip()
+    if clean_file and not re.match(
+        r"^(?:video|vid|img|clip|cooking|recipe|sample|test|recording)\s*\d*$",
+        clean_file.lower(),
+    ):
+        pretty = clean_file.title()
+        ing_preview = ", ".join((ingredients or [])[:4]) or "observed ingredients"
+        return pretty, f"Prepared from video using {ing_preview}"
 
-    next_num = len(merged) + 1
-    max_ms = max(duration_ms, 10_000)
-    for cand in multimodal_extraction.open_ended_moments:
-        t_ms = int(round(cand.approx_timestamp_s * 1000))
-        t_ms = min(max(0, t_ms), max(0, max_ms - 1000))
-        # Avoid duplicate moments within +-3s of an existing moment on same ingredient
-        if any(
-            abs(m.start_ms - t_ms) <= 3000
-            and (cand.ingredient.lower() in m.ingredient_guess.lower() or m.ingredient_guess == cand.ingredient)
-            for m in merged
-        ):
-            continue
-        is_blind, blind_reason = _classify_camera_blind(cand.spoken_or_visual_cue)
-        merged.append(
-            DetectedMoment(
-                moment_id=f"m_{next_num:03d}",
-                recipe_id=recipe_id,
-                start_ms=t_ms,
-                end_ms=min(max_ms, t_ms + 3000),
-                spoken_text=cand.spoken_or_visual_cue,
-                matched_phrase=cand.utensil or "visual+speech",
-                ingredient_guess=cand.ingredient,
-                type=cand.moment_type,
-                is_camera_blind=is_blind,
-                camera_blind_reason=blind_reason,
-            )
-        )
-        next_num += 1
-    merged.sort(key=lambda m: m.start_ms)
-    return merged
+    if ingredients:
+        lead = ingredients[0].strip().title()
+        return f"Home-Style {lead} Dish", f"Prepared with {', '.join(ingredients[:4])}"
 
-
-def _classify_camera_blind(window_text: str) -> tuple[bool, str | None]:
-    lower = window_text.lower()
-    for marker in CAMERA_BLIND_MARKERS:
-        if marker in lower:
-            return True, f"Sensory cue '{marker}' cannot be verified from video frames alone"
-    return False, None
+    return "Uploaded Cooking Recipe", "Analyzed across full video timeline"
 
 
 def detect_moments_from_transcript(
     recipe_id: str,
     transcribe_json: dict[str, Any],
-    context_words: int = 4,
+    pause_gap_ms: int = 950,
+    max_clause_words: int = 8,
 ) -> list[DetectedMoment]:
-    """Scan word-level Hinglish/English transcript for quantity, visual cue, time, and action moments."""
+    """Segment the FULL timestamped transcript into culinary events without hardcoded ingredient lists."""
     words = extract_word_tokens(transcribe_json)
     if not words:
         return []
 
-    raw_hits: list[dict[str, Any]] = []
+    clauses: list[list[dict[str, Any]]] = []
+    current: list[dict[str, Any]] = []
 
-    for idx in range(len(words)):
-        max_span = min(5, len(words) - idx)
-        matched_phrase: str | None = None
-        matched_type: MomentType | None = None
-        span_len = 1
-
-        for length in range(max_span, 0, -1):
-            phrase = " ".join(w["lower"] for w in words[idx : idx + length])
-            if phrase in QUANTITY_PHRASES:
-                matched_phrase, matched_type, span_len = phrase, "quantity", length
-                break
-            if phrase in CUE_PHRASES:
-                matched_phrase, matched_type, span_len = phrase, "visual_cue", length
-                break
-            if phrase in TIME_PHRASES:
-                matched_phrase, matched_type, span_len = phrase, "time", length
-                break
-            if phrase in ACTION_VERBS:
-                matched_phrase, matched_type, span_len = phrase, "action", length
-                break
-
-        if not matched_phrase or not matched_type:
-            continue
-
-        win_start = max(0, idx - context_words)
-        win_end = min(len(words), idx + span_len + context_words)
-        snippet = " ".join(w["word"] for w in words[win_start:win_end])
-        start_ms = words[win_start]["start_ms"]
-        end_ms = words[win_end - 1]["end_ms"]
-        focus_end = min(len(words), idx + span_len + 2)
-        focus_snippet = " ".join(w["word"] for w in words[idx:focus_end])
-
-        raw_hits.append(
-            {
-                "start_ms": start_ms,
-                "end_ms": end_ms,
-                "spoken_text": snippet,
-                "focus_text": focus_snippet,
-                "matched_phrase": matched_phrase,
-                "type": matched_type,
-                "hit_center_ms": words[idx]["start_ms"],
-            }
-        )
-
-    priority = {"quantity": 4, "visual_cue": 3, "time": 2, "action": 1}
-    merged: list[dict[str, Any]] = []
-    for hit in raw_hits:
-        if merged and abs(hit["hit_center_ms"] - merged[-1]["hit_center_ms"]) <= 2000:
-            prev = merged[-1]
-            if priority[hit["type"]] > priority[prev["type"]]:
-                merged[-1] = {
-                    **hit,
-                    "start_ms": min(prev["start_ms"], hit["start_ms"]),
-                    "end_ms": max(prev["end_ms"], hit["end_ms"]),
-                }
-            else:
-                prev["end_ms"] = max(prev["end_ms"], hit["end_ms"])
-        else:
-            merged.append(hit)
+    for tok in words:
+        if current:
+            gap = tok["start_ms"] - current[-1]["end_ms"]
+            if gap >= pause_gap_ms or len(current) >= max_clause_words:
+                clauses.append(current)
+                current = []
+        current.append(tok)
+    if current:
+        clauses.append(current)
 
     moments: list[DetectedMoment] = []
-    for idx, m in enumerate(merged, start=1):
-        is_blind, blind_reason = _classify_camera_blind(m["spoken_text"])
+    for idx, cl in enumerate(clauses, start=1):
+        text = " ".join(w["word"] for w in cl)
+        m_type, matched = _classify_clause_moment(text)
+        is_blind, blind_reason = _classify_camera_blind(text)
+        ingredient = _extract_clause_noun_phrase(text)
         moments.append(
             DetectedMoment(
                 moment_id=f"m_{idx:03d}",
                 recipe_id=recipe_id,
-                start_ms=m["start_ms"],
-                end_ms=m["end_ms"],
-                spoken_text=m["spoken_text"],
-                matched_phrase=m.get("matched_phrase"),
-                ingredient_guess=_guess_ingredient(m["spoken_text"], m.get("focus_text")),
-                type=m["type"],
+                start_ms=cl[0]["start_ms"],
+                end_ms=max(cl[-1]["end_ms"], cl[0]["start_ms"] + 500),
+                spoken_text=text,
+                matched_phrase=matched,
+                ingredient_guess=ingredient,
+                heat_flame_level=_extract_heat_hint(text),
+                type=m_type,
                 is_camera_blind=is_blind,
                 camera_blind_reason=blind_reason,
             )
         )
     return moments
+
+
+def merge_open_ended_moments(
+    recipe_id: str,
+    base_moments: list[DetectedMoment],
+    multimodal_extraction: OpenEndedRecipeExtraction | None,
+    visual_timeline_events: list[dict[str, Any]] | None = None,
+    duration_ms: int = 0,
+) -> list[DetectedMoment]:
+    """Fuse speech clauses + model-driven open-ended moments + silent visual timeline events."""
+    merged = list(base_moments)
+    max_ms = max(duration_ms, 10_000)
+
+    def _overlaps_existing(t_ms: int, ingredient: str) -> bool:
+        ing_low = ingredient.lower().strip()
+        for existing in merged:
+            if abs(existing.start_ms - t_ms) <= 2200:
+                if not ing_low or ing_low in existing.ingredient_guess.lower() or existing.ingredient_guess.lower() in ing_low:
+                    return True
+        return False
+
+    if multimodal_extraction is not None:
+        for cand in multimodal_extraction.open_ended_moments:
+            t_ms = min(max(0, int(round(cand.approx_timestamp_s * 1000))), max(0, max_ms - 1000))
+            end_ms = (
+                min(max_ms, int(round(cand.end_timestamp_s * 1000)))
+                if cand.end_timestamp_s and cand.end_timestamp_s > cand.approx_timestamp_s
+                else min(max_ms, t_ms + 3000)
+            )
+            # If an ASR moment overlaps closely, enrich its metadata rather than duplicating
+            matched_existing = next(
+                (m for m in merged if abs(m.start_ms - t_ms) <= 2200),
+                None,
+            )
+            if matched_existing is not None:
+                if cand.ingredient and matched_existing.ingredient_guess == "cooking ingredient":
+                    matched_existing.ingredient_guess = cand.ingredient
+                if cand.english_translation and not matched_existing.english_translation:
+                    matched_existing.english_translation = cand.english_translation
+                if cand.heat_flame_level and not matched_existing.heat_flame_level:
+                    matched_existing.heat_flame_level = cand.heat_flame_level
+                if cand.is_camera_blind:
+                    matched_existing.is_camera_blind = True
+                    matched_existing.camera_blind_reason = (
+                        cand.camera_blind_reason or matched_existing.camera_blind_reason
+                    )
+                continue
+
+            merged.append(
+                DetectedMoment(
+                    moment_id=f"m_{len(merged) + 1:03d}",
+                    recipe_id=recipe_id,
+                    start_ms=t_ms,
+                    end_ms=max(t_ms + 500, end_ms),
+                    spoken_text=cand.spoken_or_visual_cue,
+                    english_translation=cand.english_translation,
+                    matched_phrase=cand.utensil or "multimodal_timeline",
+                    ingredient_guess=cand.ingredient,
+                    heat_flame_level=cand.heat_flame_level,
+                    type=cand.moment_type,
+                    is_camera_blind=cand.is_camera_blind,
+                    camera_blind_reason=cand.camera_blind_reason,
+                )
+            )
+
+    # Also fill any uncovered gaps with silent visual activity change-points so full timeline is covered
+    for ve in visual_timeline_events or []:
+        t_ms = int(ve.get("start_ms", 0))
+        if any(abs(m.start_ms - t_ms) <= 1800 for m in merged):
+            continue
+        label = str(ve.get("summary") or "Silent visual cooking transition observed in frame")
+        merged.append(
+            DetectedMoment(
+                moment_id=f"m_{len(merged) + 1:03d}",
+                recipe_id=recipe_id,
+                start_ms=t_ms,
+                end_ms=min(max_ms, int(ve.get("end_ms", t_ms + 3000))),
+                spoken_text=f"[Visual Action] {label}",
+                english_translation=label,
+                matched_phrase="silent_visual_event",
+                ingredient_guess=str(ve.get("ingredient_guess") or "active pan contents"),
+                type=ve.get("moment_type", "action"),
+            )
+        )
+
+    merged.sort(key=lambda m: m.start_ms)
+    for idx, m in enumerate(merged, start=1):
+        m.moment_id = f"m_{idx:03d}"
+    return merged
 
 
 def build_extraction_summary(
@@ -495,76 +309,58 @@ def build_extraction_summary(
     filename: str = "",
     user_title: str = "",
     multimodal_extraction: OpenEndedRecipeExtraction | None = None,
+    detected_utensils: list[str] | None = None,
 ) -> VideoExtractionSummary:
-    """Construct Stage A structured VideoExtractionSummary with open-ended dish & method detection."""
+    """Construct Stage A structured VideoExtractionSummary dynamically from moments, CV, and Bedrock."""
     video_metadata = video_metadata or {}
     transcripts = transcribe_json.get("results", {}).get("transcripts", [])
     full_text = transcripts[0].get("transcript", "") if transcripts else ""
     if not full_text:
         full_text = " ".join(w["word"] for w in extract_word_tokens(transcribe_json))
-    lower = full_text.lower()
 
     ingredients: list[str] = []
-    for kw, canonical in INGREDIENT_KEYWORDS.items():
-        if kw not in {"kadhai"} and re.search(rf"\b{re.escape(kw)}\b", lower) and canonical not in ingredients:
-            ingredients.append(canonical)
-    # Include open-ended moment ingredients not in static table
+    if multimodal_extraction:
+        for ing in multimodal_extraction.ingredients:
+            cleaned = ing.strip()
+            if cleaned and cleaned not in ingredients:
+                ingredients.append(cleaned)
     for m in moments:
         g = m.ingredient_guess.strip()
-        if g and g != "pan mixture" and g not in ingredients:
+        if g and g not in {"cooking ingredient", "active pan contents"} and g not in ingredients:
             ingredients.append(g)
 
-    utensils = [u for u in UTENSIL_KEYWORDS if re.search(rf"\b{re.escape(u)}\b", lower)]
+    utensils: list[str] = []
+    for ut in (multimodal_extraction.utensils if multimodal_extraction else []) + (detected_utensils or []):
+        cleaned = ut.strip()
+        if cleaned and cleaned not in utensils:
+            utensils.append(cleaned)
 
     stages: list[str] = []
-    if "makkhan" in lower or "butter" in lower or "ghee" in lower or "tel" in lower or "oil" in lower:
-        stages.append("Heat butter / ghee / oil")
-    if "jeera" in lower or "tadka" in lower or "temper" in lower:
-        stages.append("Temper spices (tadka)")
-    if "pyaaz" in lower or "onion" in lower:
-        stages.append("Sauté onions until golden")
-    if "tamatar" in lower or "tomato" in lower or "shimla" in lower:
-        stages.append("Cook tomatoes & veggies")
-    if "aloo" in lower or "matar" in lower or "bhaji" in lower or "mash" in lower:
-        stages.append("Mash bhaji & simmer with masala")
-    if "pav" in lower or "pau" in lower or "seko" in lower:
-        stages.append("Toast buttered pav on tawa")
-    if "gajar" in lower or "carrot" in lower:
-        stages.append("Roast grated carrots (bhunna)")
-    if "dal" in lower or "paneer" in lower or "sarson" in lower or "simmer" in lower or "boil" in lower:
-        stages.append("Simmer & fold primary base")
-    if "doodh" in lower or "milk" in lower:
-        stages.append("Simmer in milk")
-    if "cheeni" in lower or "sugar" in lower or "namak" in lower or "salt" in lower or "season" in lower:
-        stages.append("Season & balance flavour")
-    if "khoya" in lower or "mawa" in lower or "elaichi" in lower or "dhania" in lower or "nimbu" in lower or "garnish" in lower:
-        stages.append("Finish with aromatics & garnish")
-    if not stages:
-        stages.append("Prep & cook ingredients in pan")
-
-    cuisine = "Indian / Hinglish Home Cooking"
-    extraction_mode = "hybrid_cv_rule"
-
-    if multimodal_extraction is not None:
-        dish_name = multimodal_extraction.dish_name
-        cuisine = multimodal_extraction.cuisine or cuisine
-        cooking_method = multimodal_extraction.cooking_method
-        extraction_mode = "bedrock_multimodal"
-        for ing in multimodal_extraction.ingredients:
-            if ing and ing not in ingredients:
-                ingredients.append(ing)
-        for ut in multimodal_extraction.utensils:
-            if ut and ut not in utensils:
-                utensils.append(ut)
-        if multimodal_extraction.cooking_stages:
-            stages = list(multimodal_extraction.cooking_stages)
+    if multimodal_extraction and multimodal_extraction.cooking_stages:
+        stages = [s.strip() for s in multimodal_extraction.cooking_stages if s.strip()]
     else:
-        dish_name, cooking_method = infer_dish_name_and_method(
-            full_text=full_text,
-            filename=filename,
-            user_title=user_title,
-            ingredients=ingredients,
-        )
+        for m in moments[:6]:
+            stage_label = f"{m.type.replace('_', ' ').title()}: {m.ingredient_guess}"
+            if stage_label not in stages:
+                stages.append(stage_label)
+        if not stages:
+            stages = ["Full-video visual & culinary timeline inspection"]
+
+    dish_name, cooking_method = infer_dish_name_and_method(
+        full_text=full_text,
+        filename=filename,
+        user_title=user_title,
+        ingredients=ingredients,
+        multimodal_extraction=multimodal_extraction,
+    )
+    cuisine = (
+        multimodal_extraction.cuisine.strip()
+        if multimodal_extraction and multimodal_extraction.cuisine
+        else "Recipe-Agnostic Culinary Video"
+    )
+    extraction_mode = (
+        "bedrock_multimodal" if multimodal_extraction is not None else "open_ended_cv_timeline"
+    )
 
     vague_phrases = [
         {
@@ -593,7 +389,7 @@ def build_extraction_summary(
             "start_ms": m.start_ms,
         }
         for m in moments
-        if m.type == "time" or any(t in m.spoken_text.lower() for t in TIME_PHRASES)
+        if m.type == "time" or m.heat_flame_level is not None
     ]
     camera_blind_cues = [
         {

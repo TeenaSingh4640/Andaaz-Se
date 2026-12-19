@@ -1,11 +1,13 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import {
   Cpu,
   Eye,
   FileText,
   Film,
   Hand,
+  Layers,
   MessageCircleQuestion,
+  Play,
 } from 'lucide-react'
 import { resolveMediaUrl } from '../api'
 import type { MomentAnalysisCard, VideoExtractionSummary } from '../types'
@@ -14,7 +16,10 @@ interface Props {
   summary?: VideoExtractionSummary | null
   moments: MomentAnalysisCard[]
   signedUrls?: Record<string, string>
+  videoUrl?: string | null
 }
+
+type LayerMode = 'proof' | 'raw' | 'mask'
 
 function formatMs(ms: number): string {
   const s = Math.floor(ms / 1000)
@@ -23,11 +28,137 @@ function formatMs(ms: number): string {
   return `${mins}:${rem.toString().padStart(2, '0')}`
 }
 
-export function AnalysisDashboard({ summary, moments, signedUrls }: Props) {
+export function AnalysisDashboard({ summary, moments, signedUrls, videoUrl }: Props) {
   const [selectedFrame, setSelectedFrame] = useState<Record<string, number>>({})
+  const [layerMode, setLayerMode] = useState<Record<string, LayerMode>>({})
+  const [activeMomentId, setActiveMomentId] = useState<string | null>(null)
+  const [currentTimeMs, setCurrentTimeMs] = useState(0)
+  const masterVideoRef = useRef<HTMLVideoElement | null>(null)
+  const timelineSectionRef = useRef<HTMLElement | null>(null)
+
+  const fallbackClipUrl =
+    moments.map((m) => resolveMediaUrl(m.moment.clip_key, signedUrls)).find(Boolean) || null
+  const syncedPlayerUrl = videoUrl || fallbackClipUrl
+
+  function seekToMs(ms: number, momentId?: string) {
+    if (momentId) setActiveMomentId(momentId)
+    setCurrentTimeMs(ms)
+    if (masterVideoRef.current) {
+      masterVideoRef.current.currentTime = Math.max(0, ms / 1000)
+      void masterVideoRef.current.play().catch(() => {})
+      timelineSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    }
+  }
+
+  const totalDurMs = Math.max(summary?.duration_ms || 0, 10000)
+  const transcriptWords = (summary?.full_transcript || '').split(/\s+/).filter(Boolean)
 
   return (
     <div className="space-y-6">
+      {/* Interactive Video-Synced Master Player & Timeline */}
+      {syncedPlayerUrl && moments.length > 0 && (
+        <section
+          ref={timelineSectionRef}
+          className="rounded-2xl border border-[#E5C9A8] bg-[#FFFDF8] p-5 shadow-sm"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3">
+            <div className="flex items-center gap-2">
+              <Film className="h-4 w-4 text-[#9E3B1F]" />
+              <h3 className="text-sm font-bold text-[#2D211B]">
+                Synced Video &amp; Timeline Explorer
+              </h3>
+            </div>
+            <span className="font-mono text-xs text-[#6B5447]">
+              Playhead: {formatMs(currentTimeMs)} / {formatMs(totalDurMs)}
+            </span>
+          </div>
+
+          <div className="grid gap-4 lg:grid-cols-5">
+            <div className="lg:col-span-2">
+              <video
+                ref={masterVideoRef}
+                controls
+                preload="metadata"
+                src={syncedPlayerUrl}
+                onTimeUpdate={(e) =>
+                  setCurrentTimeMs(Math.round(e.currentTarget.currentTime * 1000))
+                }
+                className="max-h-56 w-full rounded-xl bg-black object-contain"
+              />
+            </div>
+
+            <div className="flex flex-col justify-between space-y-3 lg:col-span-3">
+              <div>
+                <p className="text-[11px] font-bold uppercase text-[#9E3B1F]">
+                  Click any detected moment to jump playhead
+                </p>
+                <div className="relative mt-2 h-8 rounded-xl bg-[#EFE3D2] p-1">
+                  {moments.map((m) => {
+                    const leftPct = Math.min(94, Math.max(0, (m.moment.start_ms / totalDurMs) * 100))
+                    const isSel = activeMomentId === m.moment.moment_id
+                    return (
+                      <button
+                        key={m.moment.moment_id}
+                        type="button"
+                        onClick={() => seekToMs(m.moment.start_ms, m.moment.moment_id)}
+                        title={`${m.vision.ingredient} (${formatMs(m.moment.start_ms)})`}
+                        style={{ left: `${leftPct}%` }}
+                        className={`absolute top-1 -translate-x-1/2 rounded-lg px-2 py-1 text-[10px] font-bold shadow-xs transition ${
+                          isSel
+                            ? 'z-10 bg-[#9E3B1F] text-white'
+                            : 'bg-white text-[#5B4538] ring-1 ring-[#D8BE9F] hover:bg-amber-100'
+                        }`}
+                      >
+                        {formatMs(m.moment.start_ms)}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+
+              {transcriptWords.length > 0 && (
+                <div>
+                  <p className="text-[11px] font-bold uppercase text-[#6B5447]">
+                    Click any transcript word to seek video
+                  </p>
+                  <div className="mt-1.5 flex max-h-24 flex-wrap gap-1 overflow-y-auto rounded-xl bg-[#FBF6EE] p-2.5 ring-1 ring-[#EFE3D2]">
+                    {transcriptWords.map((word, idx) => {
+                      const clean = word.toLowerCase().replace(/[^a-z0-9]/g, '')
+                      const matchedMoment = moments.find(
+                        (m) =>
+                          clean.length >= 3 &&
+                          m.moment.spoken_text.toLowerCase().includes(clean)
+                      )
+                      const approxMs = matchedMoment
+                        ? matchedMoment.moment.start_ms
+                        : Math.round((idx / Math.max(transcriptWords.length, 1)) * totalDurMs)
+                      const isActive =
+                        Math.abs(currentTimeMs - approxMs) <= 1800 && currentTimeMs > 0
+                      return (
+                        <button
+                          key={`${word}-${idx}`}
+                          type="button"
+                          onClick={() => seekToMs(approxMs, matchedMoment?.moment.moment_id)}
+                          className={`rounded px-1.5 py-0.5 text-xs transition ${
+                            isActive
+                              ? 'bg-[#9E3B1F] font-bold text-white'
+                              : matchedMoment
+                              ? 'bg-amber-100/80 font-semibold text-[#9E3B1F] hover:bg-amber-200'
+                              : 'text-[#4A382E] hover:bg-[#EFE3D2]'
+                          }`}
+                        >
+                          {word}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* Stage A — Extracted Overview Card */}
       {summary && (
         <section className="rounded-2xl border border-[#E5C9A8] bg-[#FFFDF8] p-5 shadow-sm">
@@ -69,14 +200,21 @@ export function AnalysisDashboard({ summary, moments, signedUrls }: Props) {
             <div>
               <p className="text-xs font-bold uppercase text-[#9E3B1F]">Ingredients Detected</p>
               <div className="mt-2 flex flex-wrap gap-1.5">
-                {summary.ingredients_mentioned.map((ing, i) => (
-                  <span
-                    key={i}
-                    className="rounded-lg bg-[#F4E9DA] px-2.5 py-1 text-xs font-medium"
-                  >
-                    {ing}
-                  </span>
-                ))}
+                {summary.ingredients_mentioned.map((ing, i) => {
+                  const hit = moments.find((m) =>
+                    m.vision.ingredient.toLowerCase().includes(ing.split(' ')[0].toLowerCase())
+                  )
+                  return (
+                    <button
+                      key={i}
+                      type="button"
+                      onClick={() => hit && seekToMs(hit.moment.start_ms, hit.moment.moment_id)}
+                      className="rounded-lg bg-[#F4E9DA] px-2.5 py-1 text-xs font-medium hover:bg-amber-200/70"
+                    >
+                      {ing}
+                    </button>
+                  )
+                })}
               </div>
             </div>
 
@@ -102,8 +240,14 @@ export function AnalysisDashboard({ summary, moments, signedUrls }: Props) {
               <ul className="mt-2 space-y-1 text-xs text-[#3E2F27]">
                 {summary.vague_phrases.map((vp, i) => (
                   <li key={i}>
-                    <span className="font-semibold text-[#9E3B1F]">“{vp.phrase}”</span> (
-                    {vp.ingredient}) · {formatMs(vp.start_ms)}
+                    <button
+                      type="button"
+                      onClick={() => seekToMs(vp.start_ms, vp.moment_id)}
+                      className="text-left hover:underline"
+                    >
+                      <span className="font-semibold text-[#9E3B1F]">“{vp.phrase}”</span> (
+                      {vp.ingredient}) · {formatMs(vp.start_ms)}
+                    </button>
                   </li>
                 ))}
               </ul>
@@ -115,10 +259,26 @@ export function AnalysisDashboard({ summary, moments, signedUrls }: Props) {
               </p>
               <ul className="mt-2 space-y-1 text-xs text-[#3E2F27]">
                 {summary.visual_cues.map((vc, i) => (
-                  <li key={`v-${i}`}>Eye: “{vc.spoken_text}”</li>
+                  <li key={`v-${i}`}>
+                    <button
+                      type="button"
+                      onClick={() => seekToMs(vc.start_ms, vc.moment_id)}
+                      className="text-left hover:underline"
+                    >
+                      Eye: “{vc.spoken_text}”
+                    </button>
+                  </li>
                 ))}
                 {summary.time_flame_cues.map((tc, i) => (
-                  <li key={`t-${i}`}>Flame/Time: “{tc.spoken_text}”</li>
+                  <li key={`t-${i}`}>
+                    <button
+                      type="button"
+                      onClick={() => seekToMs(tc.start_ms, tc.moment_id)}
+                      className="text-left hover:underline"
+                    >
+                      Flame/Time: “{tc.spoken_text}”
+                    </button>
+                  </li>
                 ))}
                 {summary.camera_blind_cues.map((cb, i) => (
                   <li key={`c-${i}`} className="font-semibold text-amber-800">
@@ -130,7 +290,7 @@ export function AnalysisDashboard({ summary, moments, signedUrls }: Props) {
           </div>
 
           <div className="mt-4 rounded-xl bg-[#FBF6EE] p-3 text-xs text-[#5B4538] ring-1 ring-[#EFE3D2]">
-            <span className="font-bold text-[#2D211B]">Timestamped Hinglish Transcript: </span>
+            <span className="font-bold text-[#2D211B]">Full Transcript: </span>
             {summary.full_transcript}
           </div>
         </section>
@@ -143,8 +303,8 @@ export function AnalysisDashboard({ summary, moments, signedUrls }: Props) {
             Deep Moment-by-Moment Multimodal Analysis
           </h3>
           <p className="text-xs text-[#6B5447]">
-            Synchronized keyframes, CV segmentation proof, gesture breakdown, calibrated quantity
-            ranges, and confidence scores.
+            Click any card timestamp to seek the synced video, and toggle CV overlay layers
+            (Annotated Proof vs. Raw Frame vs. ROI/Mask).
           </p>
         </div>
 
@@ -152,8 +312,11 @@ export function AnalysisDashboard({ summary, moments, signedUrls }: Props) {
           {moments.map((card) => {
             const mid = card.moment.moment_id
             const isHighlighted =
-              card.moment.spoken_text.toLowerCase().includes('mutthi') ||
-              card.moment.is_camera_blind
+              activeMomentId === mid ||
+              card.vision.confidence === 'low' ||
+              card.vision.conflicts_with_speech ||
+              card.moment.is_camera_blind ||
+              card.moment.type === 'quantity'
             const clipUrl = resolveMediaUrl(card.moment.clip_key, signedUrls)
             const annotatedKey = card.annotated_frame_key || card.moment.annotated_frame_key
             const annotatedUrl = resolveMediaUrl(annotatedKey, signedUrls)
@@ -164,6 +327,11 @@ export function AnalysisDashboard({ summary, moments, signedUrls }: Props) {
                 card.vision.visual_cue.best_frame_index,
                 Math.max(card.moment.keyframe_keys.length - 1, 0)
               )
+            const activeRawUrl = resolveMediaUrl(
+              card.moment.keyframe_keys[activeFrameIdx],
+              signedUrls
+            )
+            const mode: LayerMode = layerMode[mid] || (annotatedUrl ? 'proof' : 'raw')
 
             return (
               <article
@@ -175,9 +343,14 @@ export function AnalysisDashboard({ summary, moments, signedUrls }: Props) {
                 }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-mono text-xs font-bold text-[#9E3B1F]">
+                  <button
+                    type="button"
+                    onClick={() => seekToMs(card.moment.start_ms, mid)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#F4E9DA] px-2.5 py-1 font-mono text-xs font-bold text-[#9E3B1F] hover:bg-amber-200/70"
+                  >
+                    <Play className="h-3 w-3" />
                     {mid} · {formatMs(card.moment.start_ms)}–{formatMs(card.moment.end_ms)}
-                  </span>
+                  </button>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span
                       className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
@@ -216,11 +389,51 @@ export function AnalysisDashboard({ summary, moments, signedUrls }: Props) {
                     → {card.vision.ingredient}
                   </span>
                 </h4>
+                {(card.vision.english_translation || card.vision.heat_flame_level) && (
+                  <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[#5B4538]">
+                    {card.vision.english_translation &&
+                      card.vision.english_translation !== card.vision.spoken_phrase && (
+                        <span>Translation: “{card.vision.english_translation}”</span>
+                      )}
+                    {card.vision.heat_flame_level && (
+                      <span className="rounded-md bg-orange-100 px-2 py-0.5 text-[10px] font-bold text-orange-900">
+                        {card.vision.heat_flame_level}
+                      </span>
+                    )}
+                  </div>
+                )}
 
-                {/* CV Visual Proof Explorer: Annotated Proof + Keyframes + Clip */}
-                {(annotatedUrl || clipUrl || card.moment.keyframe_keys.length > 0) && (
+                {/* CV Visual Proof Explorer with Overlay Layer Toggles */}
+                {(annotatedUrl || activeRawUrl || clipUrl || card.moment.keyframe_keys.length > 0) && (
                   <div className="mt-3 space-y-2.5 rounded-xl border border-[#EFE3D2] bg-[#FBF6EE] p-3">
-                    {annotatedUrl && (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#5B4538]">
+                        <Layers className="h-3.5 w-3.5 text-[#9E3B1F]" />
+                        Overlay Layer:
+                      </span>
+                      <div className="inline-flex rounded-lg bg-white p-0.5 ring-1 ring-[#DEC9B2]">
+                        {(['proof', 'raw', 'mask'] as LayerMode[]).map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => setLayerMode((prev) => ({ ...prev, [mid]: m }))}
+                            className={`rounded-md px-2 py-0.5 text-[10px] font-bold transition ${
+                              mode === m
+                                ? 'bg-[#9E3B1F] text-white'
+                                : 'text-[#5B4538] hover:bg-[#FBF6EE]'
+                            }`}
+                          >
+                            {m === 'proof'
+                              ? 'Landmarks + Mask'
+                              : m === 'raw'
+                              ? 'Raw Frame'
+                              : 'ROI Telemetry'}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {mode === 'proof' && annotatedUrl ? (
                       <div>
                         <div className="mb-1 flex items-center justify-between text-[11px] font-semibold text-[#5B4538]">
                           <span className="inline-flex items-center gap-1">
@@ -239,7 +452,34 @@ export function AnalysisDashboard({ summary, moments, signedUrls }: Props) {
                           className="h-44 w-full rounded-lg border border-[#E2CBB2] bg-black object-contain"
                         />
                       </div>
-                    )}
+                    ) : activeRawUrl ? (
+                      <div className="relative overflow-hidden rounded-lg border border-[#E2CBB2] bg-black">
+                        <img
+                          src={activeRawUrl}
+                          alt={`${mid} frame ${activeFrameIdx + 1}`}
+                          className="h-44 w-full object-contain"
+                        />
+                        {mode === 'mask' && cv && (
+                          <div className="pointer-events-none absolute inset-x-2 bottom-2 flex flex-wrap gap-1 rounded-lg bg-black/75 p-2 font-mono text-[10px] text-white backdrop-blur-xs">
+                            <span className="text-emerald-300">
+                              ROI Area: {cv.segmentation?.ingredient_area_px ?? 0}px (
+                              {cv.volumetric?.area_cm2 ?? 0}cm²)
+                            </span>
+                            {cv.hand_tracking?.detected && (
+                              <span className="text-sky-300">
+                                · 21-pt Palm: {cv.hand_tracking.palm_width_px}px
+                              </span>
+                            )}
+                            {cv.detected_objects?.length ? (
+                              <span className="text-amber-300">
+                                · Objects: {cv.detected_objects.map((o) => o.label).join(', ')}
+                              </span>
+                            ) : null}
+                          </div>
+                        )}
+                      </div>
+                    ) : null}
+
                     {clipUrl && (
                       <div>
                         <div className="mb-1 flex items-center gap-1 text-[11px] font-semibold text-[#6B5447]">
@@ -263,9 +503,12 @@ export function AnalysisDashboard({ summary, moments, signedUrls }: Props) {
                             <button
                               key={fk}
                               type="button"
-                              onClick={() =>
+                              onClick={() => {
                                 setSelectedFrame((prev) => ({ ...prev, [mid]: idx }))
-                              }
+                                if (mode === 'proof') {
+                                  setLayerMode((prev) => ({ ...prev, [mid]: 'raw' }))
+                                }
+                              }}
                               className={`overflow-hidden rounded-lg border-2 ${
                                 activeFrameIdx === idx
                                   ? 'border-[#9E3B1F]'
@@ -305,7 +548,7 @@ export function AnalysisDashboard({ summary, moments, signedUrls }: Props) {
                       </p>
                     )}
                     {(cv.detected_objects?.length || cv.temporal_action || cv.pan_state?.sound_cue_detected) && (
-                      <div className="mt-1.5 flex flex-wrap gap-1.5 pt-1 border-t border-amber-200/60">
+                      <div className="mt-1.5 flex flex-wrap gap-1.5 border-t border-amber-200/60 pt-1">
                         {cv.detected_objects?.slice(0, 3).map((obj, idx) => (
                           <span
                             key={idx}

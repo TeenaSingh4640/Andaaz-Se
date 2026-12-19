@@ -18,7 +18,13 @@ DENSITY_TABLE_PATH = Path(__file__).resolve().parent / "density_table.json"
 
 @lru_cache(maxsize=1)
 def load_density_table() -> dict[str, Any]:
-    return json.loads(DENSITY_TABLE_PATH.read_text(encoding="utf-8"))
+    """Optional fast-lookup bulk density cache; never treated as a hard constraint."""
+    try:
+        if DENSITY_TABLE_PATH.exists():
+            return json.loads(DENSITY_TABLE_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    return {"ingredients": {}}
 
 
 CATEGORY_DENSITY_PROFILES: dict[str, dict[str, Any]] = {
@@ -104,16 +110,36 @@ def infer_open_ended_density(ingredient_guess: str) -> dict[str, Any] | None:
     return None
 
 
+CONSERVATIVE_OPEN_ENDED_DENSITY: dict[str, Any] = {
+    "density_min": 0.45,
+    "density_max": 0.95,
+    "state": "solid",
+    "density_source": "conservative_open_ended",
+    "density_uncertainty_penalty": 0.18,
+}
+
+
 def lookup_ingredient_density(ingredient_guess: str) -> dict[str, Any]:
-    table = load_density_table()["ingredients"]
+    """Resolve bulk density from optional cache -> category profile -> honest conservative open-ended bounds."""
+    table = load_density_table().get("ingredients", {})
     lower = ingredient_guess.lower()
     for key, entry in table.items():
         if key != "default" and key in lower:
-            return entry
+            enriched = dict(entry)
+            enriched.setdefault("density_source", "cache_lookup")
+            enriched.setdefault("density_uncertainty_penalty", 0.0)
+            return enriched
     inferred = infer_open_ended_density(ingredient_guess)
     if inferred is not None:
+        inferred["density_source"] = "category_inference"
+        inferred["density_uncertainty_penalty"] = 0.06
         return inferred
-    return table["default"]
+    fallback = dict(table.get("default") or CONSERVATIVE_OPEN_ENDED_DENSITY)
+    fallback["density_min"] = min(float(fallback.get("density_min", 0.45)), 0.45)
+    fallback["density_max"] = max(float(fallback.get("density_max", 0.95)), 0.95)
+    fallback["density_source"] = "conservative_open_ended"
+    fallback["density_uncertainty_penalty"] = 0.18
+    return fallback
 
 
 @dataclass
@@ -128,6 +154,8 @@ class VolumetricEstimate:
     household_equivalent: str
     cv_uncertainty_score: float  # 0.0 (certain) .. 1.0 (uncertain)
     math_summary: str
+    density_source: str = "cache_lookup"
+    density_range_g_cm3: tuple[float, float] = (0.5, 0.9)
 
 
 def _format_household_equivalent(
@@ -156,14 +184,24 @@ def _format_household_equivalent(
     return f"{round(min_ml / 15.0, 1)}–{round(max_ml / 15.0, 1)} tbsp"
 
 
-def classify_gesture_proxy(spoken_text: str, moment_type: str, density_entry: dict[str, Any]) -> str:
+def classify_gesture_proxy(
+    spoken_text: str,
+    moment_type: str,
+    density_entry: dict[str, Any],
+    temporal_action: TemporalActionMetrics | None = None,
+) -> str:
     lower = spoken_text.lower()
     if moment_type == "visual_cue":
         return "pan_state"
-    if "mutthi" in lower or "handful" in lower:
+    if "mutthi" in lower or "handful" in lower or "scoop" in lower:
         return "cupped_handful"
     if "chutki" in lower or "pinch" in lower:
         return "pinch"
+    if temporal_action is not None:
+        if temporal_action.action_type in {"heavy_pour", "thin_drizzle"}:
+            return "liquid_pour"
+        if temporal_action.action_type == "pinch_sprinkle":
+            return "pinch"
     if density_entry.get("state") == "liquid":
         return "liquid_pour"
     return "spoon_mound"
@@ -184,7 +222,9 @@ def estimate_volume_and_mass(
     density_entry = lookup_ingredient_density(ingredient_guess)
     rho_min = float(density_entry["density_min"])
     rho_max = float(density_entry["density_max"])
-    proxy = classify_gesture_proxy(spoken_text, moment_type, density_entry)
+    density_source = str(density_entry.get("density_source", "cache_lookup"))
+    density_penalty = float(density_entry.get("density_uncertainty_penalty", 0.0))
+    proxy = classify_gesture_proxy(spoken_text, moment_type, density_entry, temporal_action=temporal_action)
 
     area_cm2 = round(seg.ingredient_area_px / max(scale.px_per_cm ** 2, 1.0), 2)
     radius_cm = round(math.sqrt(max(area_cm2, 0.01) / math.pi), 2)
@@ -278,12 +318,12 @@ def estimate_volume_and_mass(
     min_g = round(v_min_unc * rho_min, 1)
     max_g = round(v_max_unc * rho_max, 1)
 
-    # Compute CV uncertainty score from landmark visibility, blur, and scale basis
+    # Compute CV uncertainty score from landmark visibility, blur, scale basis, and open-ended density uncertainty
     hand_penalty = 0.0 if hand_obs.detected else 0.35
     blur_penalty = 0.25 if seg.blur_laplacian_var < 35.0 else (0.10 if seg.blur_laplacian_var < 80.0 else 0.0)
     occlusion_penalty = 0.20 if seg.skin_occlusion_ratio > 0.75 else 0.0
     uncertainty = round(
-        min(0.95, scale.scale_uncertainty + hand_penalty + blur_penalty + occlusion_penalty),
+        min(0.95, scale.scale_uncertainty + hand_penalty + blur_penalty + occlusion_penalty + density_penalty),
         3,
     )
 
@@ -302,4 +342,6 @@ def estimate_volume_and_mass(
         household_equivalent=equiv,
         cv_uncertainty_score=uncertainty,
         math_summary=math_str,
+        density_source=density_source,
+        density_range_g_cm3=(rho_min, rho_max),
     )

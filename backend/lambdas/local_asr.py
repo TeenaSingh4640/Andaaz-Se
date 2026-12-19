@@ -13,12 +13,9 @@ _WHISPER_LOADED_SIZE: str = ""
 _WHISPER_CACHE = Path(__file__).resolve().parents[2] / ".tools" / "whisper_cache"
 
 HINGLISH_CULINARY_PROMPT = (
-    "Home kitchen cooking video in Hinglish, Hindi, and English: "
-    "tadka, bhunna, tawa, kadhai, steel katori, ek mutthi, thoda sa, chutki bhar, "
-    "bas itna sa, andaaz se, ghee, makkhan, tel, jeera, haldi, mirch, dhania, "
-    "namak, cheeni, doodh, khoya, mawa, pyaaz, tamatar, aloo, matar, paneer, "
-    "pav bhaji, gajar ka halwa, dal tadka, biryani, masala dosa, sambar, pasta, "
-    "dheemi aanch, jab tak golden brown ho jaye, khushboo aaye, dalo, milao, bhuno."
+    "Home kitchen cooking video narration in any language or code-switching: "
+    "ingredients, cookware, utensils, heat or flame adjustments, timings, "
+    "pours, pinches, handfuls, stirring, sauteing, simmering, and visual color/texture cues."
 )
 
 DEVANAGARI_TO_HINGLISH: dict[str, str] = {
