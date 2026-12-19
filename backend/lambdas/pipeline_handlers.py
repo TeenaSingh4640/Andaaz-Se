@@ -6,8 +6,6 @@ import json
 from typing import Any
 
 from backend.agents.recipe_agent import RecipeWriterAgent
-from backend.agents.vision_agent import CulinaryInsightAgent
-from backend.cv.pipeline import run_cv_pipeline_on_frames
 from backend.shared.aws_clients import make_boto_client
 from backend.shared.calibration import resolve_calibrated_quantity
 from backend.shared.classifier import classify_recipe
@@ -31,6 +29,9 @@ def vision_read_handler(
     store: RecipeStore | None = None,
 ) -> dict[str, Any]:
     """Step Functions Distributed Map item handler (parallel per-moment CV + Bedrock Nova Pro)."""
+    from backend.agents.vision_agent import CulinaryInsightAgent
+    from backend.cv.pipeline import run_cv_pipeline_on_frames
+
     cfg = load_config()
     active_store = get_store(store)
     recipe_id = event["recipe_id"]

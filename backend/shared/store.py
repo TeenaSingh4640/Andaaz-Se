@@ -3,7 +3,30 @@
 from __future__ import annotations
 
 import threading
+from decimal import Decimal
 from typing import Any, Protocol
+
+
+def _to_ddb(val: Any) -> Any:
+    """Recursively convert Python floats to Decimal for boto3 DynamoDB."""
+    if isinstance(val, float):
+        return Decimal(str(val))
+    if isinstance(val, dict):
+        return {k: _to_ddb(v) for k, v in val.items()}
+    if isinstance(val, list):
+        return [_to_ddb(v) for v in val]
+    return val
+
+
+def _from_ddb(val: Any) -> Any:
+    """Recursively convert DynamoDB Decimals back to int/float for JSON & Pydantic."""
+    if isinstance(val, Decimal):
+        return int(val) if val % 1 == 0 else float(val)
+    if isinstance(val, dict):
+        return {k: _from_ddb(v) for k, v in val.items()}
+    if isinstance(val, list):
+        return [_from_ddb(v) for v in val]
+    return val
 
 from boto3.dynamodb.conditions import Attr, Key
 
@@ -113,11 +136,12 @@ class DynamoRecipeStore:
         self.dadi_units_table = ddb.Table(self.cfg.dadi_units_table)
 
     def save_recipe(self, item: dict[str, Any]) -> None:
-        self.recipes_table.put_item(Item=item)
+        self.recipes_table.put_item(Item=_to_ddb(item))
 
     def get_recipe(self, recipe_id: str) -> dict[str, Any] | None:
         resp = self.recipes_table.get_item(Key={"recipe_id": recipe_id})
-        return resp.get("Item")
+        item = resp.get("Item")
+        return _from_ddb(item) if item else None
 
     def list_recipes(self, owner_id: str | None = None) -> list[dict[str, Any]]:
         if owner_id is not None:
@@ -126,7 +150,7 @@ class DynamoRecipeStore:
             )
         else:
             resp = self.recipes_table.scan()
-        items = list(resp.get("Items", []))
+        items = [_from_ddb(r) for r in resp.get("Items", [])]
         items.sort(key=lambda r: str(r.get("created_at", "")), reverse=True)
         return items
 
@@ -140,7 +164,7 @@ class DynamoRecipeStore:
             nk = f"#k{idx}"
             vk = f":v{idx}"
             names[nk] = k
-            values[vk] = v
+            values[vk] = _to_ddb(v)
             expr_parts.append(f"{nk} = {vk}")
         self.recipes_table.update_item(
             Key={"recipe_id": recipe_id},
@@ -150,29 +174,30 @@ class DynamoRecipeStore:
         )
 
     def save_moment(self, item: dict[str, Any]) -> None:
-        self.moments_table.put_item(Item=item)
+        self.moments_table.put_item(Item=_to_ddb(item))
 
     def get_moments(self, recipe_id: str) -> list[dict[str, Any]]:
         resp = self.moments_table.query(
             KeyConditionExpression=Key("recipe_id").eq(recipe_id)
         )
-        return list(resp.get("Items", []))
+        return [_from_ddb(m) for m in resp.get("Items", [])]
 
     def get_moment(self, recipe_id: str, moment_id: str) -> dict[str, Any] | None:
         resp = self.moments_table.get_item(
             Key={"recipe_id": recipe_id, "moment_id": moment_id}
         )
-        return resp.get("Item")
+        item = resp.get("Item")
+        return _from_ddb(item) if item else None
 
     def save_dadi_unit(self, item: dict[str, Any]) -> None:
-        self.dadi_units_table.put_item(Item=item)
+        self.dadi_units_table.put_item(Item=_to_ddb(item))
 
     def get_dadi_units(self, family_id: str) -> list[dict[str, Any]]:
         resp = self.dadi_units_table.query(
             KeyConditionExpression=Key("family_id").eq(family_id)
         )
         return [
-            item
+            _from_ddb(item)
             for item in resp.get("Items", [])
             if item.get("unit_name") != "__custom_folders__"
         ]

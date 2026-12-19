@@ -11,6 +11,13 @@ import type {
 } from './types'
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api'
+const COGNITO_CLIENT_ID = import.meta.env.VITE_COGNITO_CLIENT_ID || ''
+const COGNITO_REGION = import.meta.env.VITE_AWS_REGION || 'ap-south-1'
+const COGNITO_STORAGE_KEY = 'andaaz_cognito_session'
+
+export function isLiveAwsAuthEnabled(): boolean {
+  return Boolean(import.meta.env.VITE_API_BASE_URL && COGNITO_CLIENT_ID)
+}
 
 export interface AuthSession {
   mode: 'guest' | 'family'
@@ -23,12 +30,87 @@ export function getDefaultUploadSession(): AuthSession {
   if (typeof window === 'undefined') {
     return { mode: 'family', userId: 'family_local' }
   }
+  const saved = window.localStorage.getItem(COGNITO_STORAGE_KEY)
+  if (saved) {
+    try {
+      const parsed = JSON.parse(saved) as AuthSession
+      if (parsed?.token) return parsed
+    } catch {
+      // ignore malformed
+    }
+  }
+  if (isLiveAwsAuthEnabled()) {
+    return { mode: 'guest' }
+  }
   let uid = window.localStorage.getItem('andaaz_family_id')
   if (!uid) {
     uid = `family_${Math.random().toString(36).slice(2, 10)}`
     window.localStorage.setItem('andaaz_family_id', uid)
   }
   return { mode: 'family', userId: uid, email: `${uid}@local` }
+}
+
+async function cognitoCall(target: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const res = await fetch(`https://cognito-idp.${COGNITO_REGION}.amazonaws.com/`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-amz-json-1.1',
+      'X-Amz-Target': `AWSCognitoIdentityProviderService.${target}`,
+    },
+    body: JSON.stringify(body),
+  })
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>
+  if (!res.ok) {
+    throw new Error(String(data.message || data.__type || `Cognito ${target} failed`))
+  }
+  return data
+}
+
+export async function cognitoSignUp(email: string, password: string): Promise<void> {
+  await cognitoCall('SignUp', {
+    ClientId: COGNITO_CLIENT_ID,
+    Username: email,
+    Password: password,
+    UserAttributes: [{ Name: 'email', Value: email }],
+  })
+}
+
+export async function cognitoConfirmSignUp(email: string, code: string): Promise<void> {
+  await cognitoCall('ConfirmSignUp', {
+    ClientId: COGNITO_CLIENT_ID,
+    Username: email,
+    ConfirmationCode: code,
+  })
+}
+
+export async function cognitoSignIn(email: string, password: string): Promise<AuthSession> {
+  const resp = await cognitoCall('InitiateAuth', {
+    AuthFlow: 'USER_PASSWORD_AUTH',
+    ClientId: COGNITO_CLIENT_ID,
+    AuthParameters: { USERNAME: email, PASSWORD: password },
+  })
+  const auth = (resp.AuthenticationResult || {}) as Record<string, string>
+  const idToken = auth.IdToken
+  if (!idToken) {
+    throw new Error('No ID token returned by Cognito')
+  }
+  let sub = email
+  try {
+    const payload = JSON.parse(atob(idToken.split('.')[1])) as Record<string, string>
+    if (payload.sub) sub = payload.sub
+  } catch {
+    // fallback
+  }
+  const session: AuthSession = { mode: 'family', userId: sub, token: idToken, email }
+  window.localStorage.setItem(COGNITO_STORAGE_KEY, JSON.stringify(session))
+  return session
+}
+
+export function cognitoSignOut(): AuthSession {
+  if (typeof window !== 'undefined') {
+    window.localStorage.removeItem(COGNITO_STORAGE_KEY)
+  }
+  return getDefaultUploadSession()
 }
 
 function buildHeaders(session: AuthSession, includeJson = true): HeadersInit {

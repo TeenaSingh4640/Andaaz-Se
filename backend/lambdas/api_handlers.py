@@ -901,7 +901,7 @@ def _apigw_response(status_code: int, body: Any) -> dict[str, Any]:
             "Content-Type": "application/json",
             "Access-Control-Allow-Origin": "*",
             "Access-Control-Allow-Headers": "Content-Type,Authorization",
-            "Access-Control-Allow-Methods": "GET,POST,DELETE,OPTIONS",
+            "Access-Control-Allow-Methods": "GET,POST,PATCH,DELETE,OPTIONS",
         },
         "body": json.dumps(body, ensure_ascii=False),
     }
@@ -941,6 +941,19 @@ def api_lambda_handler(event: dict[str, Any], context: Any = None) -> dict[str, 
                 svc.get_recipe_audio(
                     principal, path_params["recipe_id"], AudioRequestBody(**body_dict).lang
                 ),
+            )
+        if method == "GET" and path == "/recipes":
+            return _apigw_response(200, svc.list_recipes(principal))
+        if method == "PATCH" and path.endswith("/organize"):
+            return _apigw_response(
+                200,
+                svc.organize_recipe(
+                    principal, path_params["recipe_id"], OrganizeRecipeBody(**body_dict)
+                ),
+            )
+        if method == "POST" and path == "/folders":
+            return _apigw_response(
+                200, svc.create_custom_folder(principal, CreateFolderBody(**body_dict))
             )
         if method == "GET" and path.startswith("/recipes/"):
             return _apigw_response(

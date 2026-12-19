@@ -200,10 +200,10 @@ Resources:
   TranscribeFunction:
     Type: AWS::Serverless::Function
     Properties:
-      Runtime: python3.12
-      CodeUri: ..
-      Handler: backend.lambdas.transcribe_service.lambda_handler
+      PackageType: Image
       Timeout: 600
+      ImageConfig:
+        Command: ["backend.lambdas.transcribe_service.lambda_handler"]
       Policies:
         - S3CrudPolicy:
             BucketName: !Ref MediaBucket
@@ -215,13 +215,17 @@ Resources:
                 - transcribe:CreateVocabulary
                 - transcribe:GetVocabulary
               Resource: "*"
+    Metadata:
+      DockerTag: media-transcribe-v1
+      DockerContext: ..
+      Dockerfile: backend/containers/media/Dockerfile
 
   DetectMomentsFunction:
     Type: AWS::Serverless::Function
     Properties:
-      Runtime: python3.12
-      CodeUri: ..
-      Handler: backend.lambdas.moment_detector.lambda_handler
+      PackageType: Image
+      ImageConfig:
+        Command: ["backend.lambdas.moment_detector.lambda_handler"]
       Policies:
         - S3CrudPolicy:
             BucketName: !Ref MediaBucket
@@ -229,6 +233,10 @@ Resources:
             TableName: !Ref RecipesTable
         - DynamoDBCrudPolicy:
             TableName: !Ref MomentsTable
+    Metadata:
+      DockerTag: media-moments-v1
+      DockerContext: ..
+      Dockerfile: backend/containers/media/Dockerfile
 
   VisionReadFunction:
     Type: AWS::Serverless::Function
@@ -261,30 +269,38 @@ Resources:
   ConfidenceGateFunction:
     Type: AWS::Serverless::Function
     Properties:
-      Runtime: python3.12
-      CodeUri: ..
-      Handler: backend.lambdas.confidence_gate.lambda_handler
+      PackageType: Image
+      ImageConfig:
+        Command: ["backend.lambdas.confidence_gate.lambda_handler"]
       Policies:
         - DynamoDBCrudPolicy:
             TableName: !Ref MomentsTable
+    Metadata:
+      DockerTag: media-gate-v1
+      DockerContext: ..
+      Dockerfile: backend/containers/media/Dockerfile
 
   WaitForHumanFunction:
     Type: AWS::Serverless::Function
     Properties:
-      Runtime: python3.12
-      CodeUri: ..
-      Handler: backend.lambdas.pipeline_handlers.wait_for_human_handler
+      PackageType: Image
+      ImageConfig:
+        Command: ["backend.lambdas.pipeline_handlers.wait_for_human_handler"]
       Policies:
         - DynamoDBCrudPolicy:
             TableName: !Ref RecipesTable
+    Metadata:
+      DockerTag: media-hitl-v1
+      DockerContext: ..
+      Dockerfile: backend/containers/media/Dockerfile
 
   RecipeGenerateFunction:
     Type: AWS::Serverless::Function
     Properties:
-      Runtime: python3.12
-      CodeUri: ..
-      Handler: backend.lambdas.pipeline_handlers.recipe_generate_handler
+      PackageType: Image
       Timeout: 180
+      ImageConfig:
+        Command: ["backend.lambdas.pipeline_handlers.recipe_generate_handler"]
       Policies:
         - DynamoDBCrudPolicy:
             TableName: !Ref RecipesTable
@@ -299,18 +315,26 @@ Resources:
                 - bedrock:InvokeModelWithResponseStream
                 - bedrock:ApplyGuardrail
               Resource: "*"
+    Metadata:
+      DockerTag: media-recipe-v1
+      DockerContext: ..
+      Dockerfile: backend/containers/media/Dockerfile
 
   PublishFunction:
     Type: AWS::Serverless::Function
     Properties:
-      Runtime: python3.12
-      CodeUri: ..
-      Handler: backend.lambdas.pipeline_handlers.publish_handler
+      PackageType: Image
+      ImageConfig:
+        Command: ["backend.lambdas.pipeline_handlers.publish_handler"]
       Policies:
         - S3CrudPolicy:
             BucketName: !Ref MediaBucket
         - DynamoDBCrudPolicy:
             TableName: !Ref RecipesTable
+    Metadata:
+      DockerTag: media-publish-v1
+      DockerContext: ..
+      Dockerfile: backend/containers/media/Dockerfile
 
   AndaazSeStateMachine:
     Type: AWS::Serverless::StateMachine

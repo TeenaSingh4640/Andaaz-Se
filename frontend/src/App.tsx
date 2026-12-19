@@ -1,6 +1,12 @@
 import { useState } from 'react'
 import { ArrowLeft, Loader2 } from 'lucide-react'
-import { fetchDemoBundle, getDefaultUploadSession, type AuthSession } from './api'
+import {
+  fetchDemoBundle,
+  getDefaultUploadSession,
+  isLiveAwsAuthEnabled,
+  type AuthSession,
+} from './api'
+import { CognitoAuthModal } from './components/CognitoAuthModal'
 import { PanCheckModal } from './components/PanCheckModal'
 import { PublishedRecipeView } from './components/PublishedRecipeView'
 import { PublishedVideosPage } from './components/PublishedVideosPage'
@@ -8,7 +14,8 @@ import { UploadFlow } from './components/UploadFlow'
 import type { DemoBundle, RecipeStep } from './types'
 
 export function App() {
-  const [session] = useState<AuthSession>(() => getDefaultUploadSession())
+  const [session, setSession] = useState<AuthSession>(() => getDefaultUploadSession())
+  const [authModalOpen, setAuthModalOpen] = useState(false)
   const [activePage, setActivePage] = useState<'upload' | 'published'>('upload')
   const [publishedFilter, setPublishedFilter] = useState<{
     tab: 'dish_type' | 'cooking_time' | 'custom_folders'
@@ -140,12 +147,24 @@ export function App() {
                 Public demo · Gajar Ka Halwa
               </button>
             )}
-            <div
-              title={session.email || 'Family User'}
-              className="flex h-8 w-8 items-center justify-center rounded-full bg-[#244232] text-xs font-bold text-white"
-            >
-              {(session.userId?.[0] || 'P').toUpperCase()}
-            </div>
+            {isLiveAwsAuthEnabled() && !session.token ? (
+              <button
+                type="button"
+                onClick={() => setAuthModalOpen(true)}
+                className="rounded-full border border-[#251811] bg-[#251811] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#3A271C]"
+              >
+                Sign in
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => isLiveAwsAuthEnabled() && setAuthModalOpen(true)}
+                title={session.email || 'Family User'}
+                className="flex h-8 w-8 items-center justify-center rounded-full bg-[#244232] text-xs font-bold text-white"
+              >
+                {(session.email?.[0] || session.userId?.[0] || 'P').toUpperCase()}
+              </button>
+            )}
           </div>
         </div>
       </header>
@@ -205,6 +224,14 @@ export function App() {
           step={panCheckTarget.step}
           targetFrameUrl={panCheckTarget.targetFrameUrl}
           onClose={() => setPanCheckTarget(null)}
+        />
+      )}
+
+      {authModalOpen && (
+        <CognitoAuthModal
+          session={session}
+          onSessionChange={setSession}
+          onClose={() => setAuthModalOpen(false)}
         />
       )}
     </div>

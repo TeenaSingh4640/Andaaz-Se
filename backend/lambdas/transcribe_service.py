@@ -45,23 +45,24 @@ def ensure_custom_vocabulary(
     vocab_name: str,
     language_code: str = "hi-IN",
     config: AppConfig | None = None,
-) -> str:
-    """Create the Hinglish custom vocabulary in Amazon Transcribe if it does not already exist."""
+) -> str | None:
+    """Create the Hinglish custom vocabulary in Amazon Transcribe if permitted; return None if denied."""
     cfg = config or load_config()
     transcribe = make_boto_client("transcribe", cfg)
     try:
         transcribe.get_vocabulary(VocabularyName=vocab_name)
         return vocab_name
-    except transcribe.exceptions.BadRequestException:
-        pass
     except Exception:
         pass
 
-    transcribe.create_vocabulary(
-        VocabularyName=vocab_name,
-        LanguageCode=language_code,
-        Phrases=HINGLISH_CUSTOM_VOCAB,
-    )
+    try:
+        transcribe.create_vocabulary(
+            VocabularyName=vocab_name,
+            LanguageCode=language_code,
+            Phrases=HINGLISH_CUSTOM_VOCAB,
+        )
+    except Exception:
+        return None
     for _ in range(30):
         resp = transcribe.get_vocabulary(VocabularyName=vocab_name)
         state = resp.get("VocabularyState")

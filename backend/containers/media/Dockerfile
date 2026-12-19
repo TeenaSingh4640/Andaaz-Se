@@ -11,11 +11,11 @@ RUN dnf install -y tar xz mesa-libGL glib2 && \
     rm -rf /tmp/ffmpeg /tmp/ffmpeg.tar.xz && \
     dnf clean all
 
-COPY pyproject.toml requirements.txt ${LAMBDA_TASK_ROOT}/
+COPY pyproject.toml requirements.txt backend/containers/media/requirements-container.txt ${LAMBDA_TASK_ROOT}/
 COPY backend ${LAMBDA_TASK_ROOT}/backend
 COPY policies ${LAMBDA_TASK_ROOT}/policies
 COPY demo ${LAMBDA_TASK_ROOT}/demo
 
-RUN pip install --no-cache-dir -r ${LAMBDA_TASK_ROOT}/requirements.txt
+RUN pip install --no-cache-dir -r ${LAMBDA_TASK_ROOT}/requirements-container.txt
 
 CMD ["backend.lambdas.media_processor.prepare_handler"]
