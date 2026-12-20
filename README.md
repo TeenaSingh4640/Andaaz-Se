@@ -154,6 +154,50 @@ flowchart TB
 
 ---
 
+## Team — Team Gradient
+
+| Team Member | Role | Core Ownership | Primary Tech Stack |
+| :--- | :--- | :--- | :--- |
+| **Teena** *(Member 1)* | **CV, Speech & AI Agents Lead** | Video quantification (`backend/cv/`), multilingual transcription & Hinglish normalization (`local_asr.py`, `transcribe_service.py`, `moment_detector.py`, `hinglish_normalizer.py`), Strands + Bedrock verification & Check My Pan logic (`backend/agents/`, `media_processor.py`) | OpenCV, MediaPipe, NumPy, ONNX, `faster-whisper`, FFmpeg, Strands Agents, Amazon Bedrock (Nova Pro/Lite & Guardrails) |
+| **Prarit Arora** *(Member 2)* | **AWS Cloud, Backend & Security Lead** | Serverless orchestration (`pipeline.asl.json`), Step Functions workflow & Confidence Gate (`pipeline_handlers.py`, `confidence_gate.py`, `local_runner.py`), REST/SSE APIs (`api_handlers.py`), Cedar/Cognito policies (`policies/family_access.cedar`, `backend/shared/`), Polly/gTTS voice (`polly_service.py`), & SAM/LocalStack IaC (`infrastructure/`) | AWS SAM, Step Functions, Lambda + ECR, S3, DynamoDB, API Gateway, Cognito, Cedar, Amazon Polly, gTTS, LocalStack, CloudWatch |
+| **Lokesh Yadav** *(Member 3)* | **Frontend, UX & Product Lead** | Upload-first flow & Frame-1 calibrator (`UploadFlow.tsx`), live SSE stage tracker (`LiveStageTracker.tsx`), interactive CV proof player (`AnalysisDashboard.tsx`), hands-free Cook-Along mode (`PublishedRecipeView.tsx`, `PollyPlayer.tsx`), Check My Pan & Library UX (`PanCheckModal.tsx`, `RecipeLibraryView.tsx`), & demo/E2E QA (`demo/`) | React 18, TypeScript, Vite, Tailwind CSS, Web Speech API fallback, Pre-signed S3 uploads, E2E QA |
+
+---
+
+## Repository Map
+
+```text
+andaaz-se/
+├── backend/
+│   ├── agents/                 # Strands VisionAnalyzerAgent, RecipeWriterAgent, & @tool lookups
+│   ├── containers/media/       # Docker container image for FFmpeg + OpenCV + MediaPipe Lambda
+│   ├── cv/                     # 6-stage CV engine (scale, hand tracker, ONNX detector, segmentation, pour & pan physics)
+│   ├── lambdas/                # FastAPI handlers, Step Functions tasks, Hinglish normalizer, Polly/gTTS, Whisper ASR
+│   └── shared/                 # Config (.env loader), Pydantic schemas, Cedar authz, DynamoDB/local store, calibration
+├── demo/                       # Public Demo sample assets & pre-verified Gajar Ka Halwa fixture
+├── docs/                       # System architecture diagram (architecture-diagram.png)
+├── frontend/
+│   └── src/
+│       ├── components/         # UploadFlow, LiveStageTracker, AnalysisDashboard, PublishedRecipeView, PollyPlayer, PanCheckModal, RecipeLibraryView
+│       ├── api.ts              # Typed REST & SSE client
+│       └── types.ts            # Shared TypeScript interfaces
+├── infrastructure/
+│   ├── statemachine/           # pipeline.asl.json (10-state Step Functions definition)
+│   ├── template.yaml           # Full AWS SAM serverless IaC template
+│   ├── template-free-tier.yaml # AWS Free Tier Lambda + S3 website deployment template
+│   ├── docker-compose.yml      # LocalStack S3 / DynamoDB / Step Functions setup
+│   └── localstack_bootstrap.py
+├── policies/
+│   └── family_access.cedar     # Cedar authorization policies (Guest vs. FamilyMember)
+├── tests/                      # 46 pytest unit & integration tests
+├── .env.example                # Environment configuration template
+├── AGENTS.md                   # Epistemic honesty & engineering design principles
+├── pyproject.toml              # Package metadata & pytest config
+└── requirements.txt            # Python runtime dependencies
+```
+
+---
+
 ## Local Development & Verification
 
 ```powershell
@@ -173,10 +217,9 @@ npm run dev -- --host 127.0.0.1 --port 5173
 
 ---
 
-## Team — Team Gradient
+## License & Hackathon
 
-| Team Member | Role | Core Ownership | Primary Tech Stack |
-| :--- | :--- | :--- | :--- |
-| **Teena** *(Member 1)* | **CV, Speech & AI Agents Lead** | Video quantification (`backend/cv/`), multilingual transcription & Hinglish normalization (`local_asr.py`, `transcribe_service.py`, `moment_detector.py`, `hinglish_normalizer.py`), Strands + Bedrock verification & Check My Pan logic (`backend/agents/`, `media_processor.py`) | OpenCV, MediaPipe, NumPy, ONNX, `faster-whisper`, FFmpeg, Strands Agents, Amazon Bedrock (Nova Pro/Lite & Guardrails) |
-| **Prarit Arora** *(Member 2)* | **AWS Cloud, Backend & Security Lead** | Serverless orchestration (`pipeline.asl.json`), Step Functions workflow & Confidence Gate (`pipeline_handlers.py`, `confidence_gate.py`, `local_runner.py`), REST/SSE APIs (`api_handlers.py`), Cedar/Cognito policies (`policies/family_access.cedar`, `backend/shared/`), Polly/gTTS voice (`polly_service.py`), & SAM/LocalStack IaC (`infrastructure/`) | AWS SAM, Step Functions, Lambda + ECR, S3, DynamoDB, API Gateway, Cognito, Cedar, Amazon Polly, gTTS, LocalStack, CloudWatch |
-| **Lokesh Yadav** *(Member 3)* | **Frontend, UX & Product Lead** | Upload-first flow & Frame-1 calibrator (`UploadFlow.tsx`), live SSE stage tracker (`LiveStageTracker.tsx`), interactive CV proof player (`AnalysisDashboard.tsx`), hands-free Cook-Along mode (`PublishedRecipeView.tsx`, `PollyPlayer.tsx`), Check My Pan & Library UX (`PanCheckModal.tsx`, `RecipeLibraryView.tsx`), & demo/E2E QA (`demo/`) | React 18, TypeScript, Vite, Tailwind CSS, Web Speech API fallback, Pre-signed S3 uploads, E2E QA |
+- **Built For:** AWS Hackathon — **Andaaz Se** (*Winter Recipes & Culinary Multimodal AI*)
+- **Team:** **Team Gradient** (Teena, Prarit Arora, Lokesh Yadav)
+- **AWS Open-Source Stack:** Built using Strands Agents SDK (`strands-agents`), Cedar Policy Engine (`cedarpy`), AWS SAM CLI, and LocalStack.
+- **License:** Distributed under the **MIT License** for hackathon evaluation, learning, and open-source collaboration.
