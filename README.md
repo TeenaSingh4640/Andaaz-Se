@@ -151,3 +151,13 @@ Copy-Item .env.example .env
 cd frontend
 npm run dev -- --host 127.0.0.1 --port 5173
 ```
+
+---
+
+## Team — Team Gradient
+
+| Team Member | Role | Core Ownership | Primary Tech Stack |
+| :--- | :--- | :--- | :--- |
+| **Teena** *(Member 1)* | **CV, Speech & AI Agents Lead** | Video quantification (`backend/cv/`), multilingual transcription & Hinglish normalization (`local_asr.py`, `transcribe_service.py`, `moment_detector.py`, `hinglish_normalizer.py`), Strands + Bedrock verification & Check My Pan logic (`backend/agents/`, `media_processor.py`) | OpenCV, MediaPipe, NumPy, ONNX, `faster-whisper`, FFmpeg, Strands Agents, Amazon Bedrock (Nova Pro/Lite & Guardrails) |
+| **Prarit Arora** *(Member 2)* | **AWS Cloud, Backend & Security Lead** | Serverless orchestration (`pipeline.asl.json`), Step Functions workflow & Confidence Gate (`pipeline_handlers.py`, `confidence_gate.py`, `local_runner.py`), REST/SSE APIs (`api_handlers.py`), Cedar/Cognito policies (`policies/family_access.cedar`, `backend/shared/`), Polly/gTTS voice (`polly_service.py`), & SAM/LocalStack IaC (`infrastructure/`) | AWS SAM, Step Functions, Lambda + ECR, S3, DynamoDB, API Gateway, Cognito, Cedar, Amazon Polly, gTTS, LocalStack, CloudWatch |
+| **Lokesh Yadav** *(Member 3)* | **Frontend, UX & Product Lead** | Upload-first flow & Frame-1 calibrator (`UploadFlow.tsx`), live SSE stage tracker (`LiveStageTracker.tsx`), interactive CV proof player (`AnalysisDashboard.tsx`), hands-free Cook-Along mode (`PublishedRecipeView.tsx`, `PollyPlayer.tsx`), Check My Pan & Library UX (`PanCheckModal.tsx`, `RecipeLibraryView.tsx`), & demo/E2E QA (`demo/`) | React 18, TypeScript, Vite, Tailwind CSS, Web Speech API fallback, Pre-signed S3 uploads, E2E QA |
