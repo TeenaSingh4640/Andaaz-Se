@@ -7,9 +7,9 @@
 ![Policy](https://img.shields.io/badge/Policy-Cedar-65A30D?style=flat)
 
 # Andaaz Se
-### Dadi’s Intuition, Zero Guesswork
+### Save Dadi's winter recipes before they're lost
 
-Every **winter**, Indian kitchens come alive with cherished seasonal recipes—like slow-simmered *Gajar Ka Halwa*, *Sarson Ka Saag*, and comforting family classics—made purely from Dadi’s intuition rather than measuring cups. **Andaaz Se** turns unscripted winter and home cooking videos into calibrated, beginner-proof recipes backed by real Computer Vision proof instead of AI guesswork. When Dadi speaks in intuition—saying *"ek mutthi cheeni"*, *"thoda sa ghee"*, or *"ek mutthi pyaaz"* across regional languages—the system aligns timestamped speech with synchronized video keyframes, hand/utensil scale math, and pan-state analysis. Instead of fabricating single numbers, it outputs honest `min–max` quantity ranges, annotated visual evidence, and hands-free Hinglish voice guidance powered by AWS serverless and agentic workflows.
+**Andaaz Se: Winter Recipes from Dadi.** When the fog rolls in and the days get short, Indian kitchens fill with winter's slow-cooked comforts, like Gajar Ka Halwa, Sarson Ka Saag, and the gond ke laddu and panjiri made for Lohri and Sankranti, yet almost none of it is written down because Dadi cooks by *andaaz*, and when she's gone the recipe goes with her. Andaaz Se saves these winter recipes before they're lost: record Dadi cooking, and the app turns her running commentary into a beginner-proof recipe by lining up her timestamped words ("ek mutthi cheeni", "thoda sa ghee") with the video, reading her hand, the utensil and the state of the pan to estimate each quantity. It never invents a single exact number; instead it gives an honest min to max range, shows the video frame it used as evidence, and asks the family to confirm anything it isn't sure about. The result is a winter recipe a first-timer can follow, with "Look for this" cues like how the carrots should look before the milk goes in, plus hands-free Hinglish voice guidance so a hand covered in atta never has to touch the screen, all built on AWS serverless and agentic workflows to help families keep their winter traditions alive and pass them down.
 
 ---
 
