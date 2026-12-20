@@ -127,6 +127,55 @@ flowchart TB
 
 ---
 
+## UI & Interactive Prototypes
+
+The frontend (`React 18 + TypeScript + Tailwind CSS`) moves smoothly from upload to cooking guidance with zero login friction:
+
+```text
+[Prototype 1: Upload Studio] ──▶ [Prototype 2: Live 8-Stage Tracker] ──▶ [Prototype 3: CV Proof & Insights] ──▶ [Prototype 4: Cook-Along Recipe & Pan Check]
+```
+
+### Prototype 1 — Upload-First Video Studio (`UploadFlow.tsx`)
+
+![Upload Any Cooking Video Prototype](docs/ui-upload.png)
+
+- **Dropzone & Any-Language Support (`MP4` / `MOV`)** → Opens straight to a clean, upload-first workspace supporting videos up to 3 minutes in Hindi, English, Tamil, Kannada, Bengali, Urdu, or any regional dialect—no marketing clutter or login wall blocking upload.
+- **Consent & Optional Calibration Bar** → Confirms family consent and reveals **Optional: Calibrate Frame-1 Utensil or Scale Weights**, letting the user click/draw a box around a utensil on Frame 1 (*steel katori*, tablespoon, *kadhai*) to lock `px_per_cm` and enter starting bowl weights.
+- **Two Launch Paths** → Click **Try Sample Recipe** for an instant pre-loaded demo walkthrough, or click **Start Analysis →** to upload directly to Amazon S3 via a pre-signed PUT URL and trigger the live pipeline.
+
+---
+
+### Prototype 2 — Live 8-Stage Processing Tracker & Language Summary (`LiveStageTracker.tsx`)
+
+![Live 8-Stage Pipeline Tracker Prototype](docs/ui-pipeline.png)
+
+- **Real-Time SSE Stage Progression (`Stage 1 → Stage 8`)** → Streams live status pills across **`1. S3 Upload` → `2. Prepare Media` → `3. Speech ASR` → `4. Full-Video Timeline` → `5. Cut Keyframes & Clips` → `6. CV + Multimodal` → `7. Uncertainty Check` → `8. Grounded Recipe`** until reaching **`100% · PUBLISHED`**.
+- **Automatic Dish & Language Detection Banner** → Dynamically names the dish from video evidence (never hardcoded), displays **`Detected → Converted to Hinglish`** + **`Full-Timeline CV`** badges, and lists extracted **`Ingredients`** and **`Utensils`** (`kadhai`, `steel katori`, `bowl`).
+- **Instant Script Switcher & Jump Controls** → Toggle **`Hinglish | English | Original`** globally and jump directly via **`View Video Insights ↓`** or **`Open Grounded Recipe ↓`**.
+
+---
+
+### Prototype 3 — Deep Video Insights & CV Proof Explorer (`AnalysisDashboard.tsx`)
+
+![Deep Video Insights and CV Proof Explorer Prototype](docs/ui-insights.png)
+
+- **Video Player + Timeline Markers → Synced Transcript** → Interactive green dots along the video scrubber map directly to cooking events; clicking any timestamped phrase in **`SYNCED TRANSCRIPT`** (`Click phrase to seek`) seeks the video player straight to that second while showing both Hinglish and original text.
+- **Moment Deep-Dive Header (`0:15–0:18` + Confidence Badge)** → Displays the exact moment window, honest confidence tag (**`High` / `Medium` / `Low Confidence`**), Hinglish phrase, English equivalent, and original transcript/visual observation.
+- **Visual Proof Layer Switcher (`Landmarks + Mask` → `Raw Frame` → `ROI Telemetry`)** → Toggle between annotated CV overlays (bounding boxes, hand landmarks, segmented ingredient masks), clean raw frames, and pixel/ROI metrics, paired with **`Watch 6s Clip`** and a 4-frame keyframe burst strip beneath the main preview.
+- **Calibrated Range & Scale Basis Pill** → Shows honest `[min, max]` grams + household equivalents (e.g., `2–10.5 g ≈ 0.2–1.0 tbsp`) alongside the exact scale anchor used (`Adult Palm Width · 16.711 px/cm`), expandable **`Show Technical CV & Audio Telemetry`**, and the floating **`Cook-Along Audio Bar`** at the bottom.
+
+---
+
+### Prototype 4 — Published Cook-Along Recipe & Check My Pan (`PublishedRecipeView.tsx`, `PollyPlayer.tsx`, `PanCheckModal.tsx`)
+
+![Published Cook-Along Recipe Step Prototype](docs/ui-recipe.png)
+
+- **Humanized Hinglish Step Card → `Listen` Voice Trigger** → Each numbered step (`01 Add spices / browned masala`) pairs clear Hinglish instructions (*"Ab 2 se 10.5 gram, 0.2 se 1.0 bada chamach..."*) with a **`Listen`** button powered by Amazon Polly (`Kajal` / `Aditi`) + `gTTS`, highlighting the quoted moment and exact CV measurement basis (`segmented pour area 83.63 cm², spoon_mound · tilt 29.6°`).
+- **`LOOK FOR THIS` Reference Frame** → Surfaces the sharpest CV-selected frame (`best_frame_index`) so beginners can visually match color, texture, and oil/masala state before moving on.
+- **Hands-Free Kitchen Controls (`0:05 ▶` → `Watch 6s Clip` → `Check My Pan`)** → Click the timestamp chip to jump back to the source moment, play the 6-second demonstration clip, or tap **`Check My Pan`** to upload a live stove photo for Amazon Bedrock Nova Pro comparison—alongside **`1x / 2x / 4x`** servings scaling, parsed step timers, **`Cook-Along Audio Bar`** playback (`0.85x / 1x / 1.25x` + Web Speech voice commands), QR print cards, and **`Recipe Library`** comparison.
+
+---
+
 ## AWS Services Used
 
 ### Live AWS Cloud Services
