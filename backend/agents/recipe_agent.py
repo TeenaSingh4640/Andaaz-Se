@@ -17,6 +17,7 @@ from backend.agents.tools import (
     verify_grounding,
 )
 from backend.lambdas.hinglish_normalizer import enrich_recipe_bilingual_fields
+from backend.lambdas.polly_service import humanize_hinglish_for_voice
 from backend.shared.config import AppConfig, load_config
 from backend.shared.schemas import (
     AnchorWeight,
@@ -197,9 +198,9 @@ class RecipeWriterAgent:
                     f"Gesture observed: {vm.vision.gesture_analysis.hand_or_utensil} — "
                     f"{vm.vision.gesture_analysis.fill_observation}."
                 )
-                hinglish_instruction = (
-                    f"Ab {qty_str}{equiv} {vm.vision.ingredient} pan mein dalo "
-                    f"({vm.vision.gesture_analysis.hand_or_utensil} — {vm.vision.gesture_analysis.fill_observation})."
+                hinglish_instruction = humanize_hinglish_for_voice(
+                    f"Ab {qty_str}{equiv} {vm.vision.ingredient} pan mein dalo, "
+                    f"{vm.vision.gesture_analysis.hand_or_utensil} se {vm.vision.gesture_analysis.fill_observation}."
                 )
                 step_title = f"Add {vm.vision.ingredient}"
             elif vm.vision.action == "check":

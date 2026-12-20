@@ -915,3 +915,53 @@ def test_silent_visual_pour_computes_nonzero_grams_and_hsv_ingredient(monkeypatc
     assert vision.quantity.max >= vision.quantity.min
     assert "tomato" in vision.ingredient.lower()
     assert vision.hinglish_phrase and "pan mein dalo" in vision.hinglish_phrase.lower()
+
+
+def test_hinglish_voice_humanizes_tbsp_ranges_and_tone():
+    from backend.lambdas.polly_service import build_step_ssml_and_script, humanize_hinglish_for_voice
+    from backend.shared.schemas import RecipeStep
+
+    assert humanize_hinglish_for_voice("0.2–1.0 tbsp") == "0.2 se 1.0 bada chamach"
+    assert (
+        humanize_hinglish_for_voice("1–2 tsp (~5–10 g)")
+        == "1 se 2 chota chamach, lagbhag 5 se 10 gram"
+    )
+
+    step = RecipeStep(
+        step_number=1,
+        step_id="step_01",
+        title="Add oil",
+        instruction="Add 0.2–1.0 tbsp oil to the pan.",
+        hinglish_instruction="Ab 0.2–1.0 tbsp tel pan mein dalo.",
+        visual_cue_description="Oil shimmers lightly (~10–15 g)",
+        moment_id="m_001",
+        transcript_snippet="thoda sa tel",
+        start_ms=0,
+        end_ms=2000,
+    )
+    ssml, script = build_step_ssml_and_script(step, lang="hinglish", speed=1.0)
+    assert "0.2 se 1.0 bada chamach" in script
+    assert "chaliye" in script.lower()
+    assert "Dhyan se dekhiye" in script
+    assert "tbsp" not in script.lower()
+    assert "0.2 se 1.0 bada chamach" in ssml
+
+
+def test_load_dotenv_file_reads_values_without_overwriting(tmp_path, monkeypatch):
+    import os
+
+    from backend.shared.config import load_dotenv_file
+
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "# comment\nTEST_DOTENV_FOO=bar\nexport TEST_DOTENV_QUOTED='baz qux'\nTEST_DOTENV_KEEP=from_file\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("TEST_DOTENV_FOO", raising=False)
+    monkeypatch.delenv("TEST_DOTENV_QUOTED", raising=False)
+    monkeypatch.setenv("TEST_DOTENV_KEEP", "from_env")
+
+    assert load_dotenv_file(env_file, force=True) is True
+    assert os.environ["TEST_DOTENV_FOO"] == "bar"
+    assert os.environ["TEST_DOTENV_QUOTED"] == "baz qux"
+    assert os.environ["TEST_DOTENV_KEEP"] == "from_env"

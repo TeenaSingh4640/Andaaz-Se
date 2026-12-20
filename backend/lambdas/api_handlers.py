@@ -39,7 +39,9 @@ from backend.shared.authz import (
     guest_principal,
 )
 from backend.shared.aws_clients import make_boto_client
-from backend.shared.config import AppConfig, load_config
+from backend.shared.config import AppConfig, load_config, load_dotenv_file
+
+load_dotenv_file()
 from backend.shared.schemas import (
     AnchorWeight,
     DadiUnit,

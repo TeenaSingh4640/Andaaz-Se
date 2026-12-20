@@ -4,6 +4,33 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def load_dotenv_file(env_path: Path | None = None, *, force: bool = False) -> bool:
+    """Load key=value pairs from `.env` using setdefault (shell/Lambda env vars win)."""
+    if not force and env_path is None and os.environ.get("PYTEST_CURRENT_TEST"):
+        return False
+    target = env_path or (_REPO_ROOT / ".env")
+    if not target.is_file():
+        return False
+    for raw_line in target.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        key, _, value = line.partition("=")
+        key = key.strip()
+        value = value.strip()
+        if not key:
+            continue
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+            value = value[1:-1]
+        os.environ.setdefault(key, value)
+    return True
 
 
 @dataclass(frozen=True)
@@ -26,6 +53,7 @@ class AppConfig:
 
 
 def load_config() -> AppConfig:
+    load_dotenv_file()
     return AppConfig(
         aws_region=os.environ.get("AWS_REGION", "ap-south-1"),
         s3_bucket=os.environ.get("S3_BUCKET", "andaaz-se-media-local"),

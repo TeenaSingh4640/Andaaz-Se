@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import os
+import re
 from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape as xml_escape
@@ -39,17 +40,58 @@ def _wrap_ssml(inner_xml: str, speed: float = 1.0) -> str:
     return f"<speak><prosody rate=\"{rate}\">{inner_xml}</prosody></speak>"
 
 
+def humanize_hinglish_for_voice(text: str) -> str:
+    """Convert dry units/dashes (e.g. '0.2–1.0 tbsp', '35–48 g') into warm conversational Hinglish speech."""
+    if not text:
+        return ""
+    out = text.strip()
+    # Replace range dashes or 'to' between numbers with conversational Hindi 'se'
+    out = re.sub(r"(\d+(?:\.\d+)?)\s*(?:[–—-]|\bto\b)\s*(\d+(?:\.\d+)?)", r"\1 se \2", out)
+    # Approximate signs -> lagbhag
+    out = re.sub(r"[~≈]\s*", "lagbhag ", out)
+    out = re.sub(r"\bapprox\.?\b", "lagbhag", out, flags=re.IGNORECASE)
+    # Replace English measurement abbreviations with natural Indian kitchen Hinglish words
+    out = re.sub(r"\btbsp\b\.?|\btablespoons?\b", "bada chamach", out, flags=re.IGNORECASE)
+    out = re.sub(r"\btsp\b\.?|\bteaspoons?\b", "chota chamach", out, flags=re.IGNORECASE)
+    out = re.sub(r"(\d+(?:\.\d+)?)\s*g\b", r"\1 gram", out)
+    out = re.sub(r"\bpinches?\b", "chutki", out, flags=re.IGNORECASE)
+    out = re.sub(r"\bhandfuls?\b", "mutthi", out, flags=re.IGNORECASE)
+    # Warm culinary phrasing substitutions
+    out = re.sub(r"\bLook for this:\s*", "Dhyan se dekhiye: ", out, flags=re.IGNORECASE)
+    out = re.sub(r"\bmeasured visually against\b", "ka andaza liya gaya", out, flags=re.IGNORECASE)
+    out = re.sub(r"\bvisually measured\b", "video se andaza liya gaya", out, flags=re.IGNORECASE)
+    out = re.sub(r"\s*\(([^)]+)\)", r", \1", out)
+    out = re.sub(r"\s{2,}", " ", out)
+    return out.strip()
+
+
 def build_narration_script(recipe: PublishedRecipe, lang: str = "en") -> str:
     """Build a beginner-friendly spoken recipe script from grounded steps only."""
     _, use_hinglish = _normalize_audio_lang(lang)
     if use_hinglish:
-        lines = [f"{recipe.title}. {recipe.subtitle}."]
+        lines = [
+            f"Namaste! Chaliye banate hain {recipe.title}. {humanize_hinglish_for_voice(recipe.subtitle)}."
+        ]
         for s in recipe.steps:
-            spoken_step = s.hinglish_instruction or s.hinglish_text or s.instruction
-            dadi_line = f" Cook ne kaha: {s.hinglish_cue}." if s.hinglish_cue else ""
-            cue_line = f" Dekhna kya hai: {s.visual_cue_description}." if s.visual_cue_description else ""
-            note = f" Dadi tip: {s.family_note}." if s.family_note else ""
-            lines.append(f"Step {s.step_number}: {spoken_step}{dadi_line}{cue_line}{note}")
+            spoken_step = humanize_hinglish_for_voice(
+                s.hinglish_instruction or s.hinglish_text or s.instruction
+            )
+            dadi_line = (
+                f" Cook ne kaha: {humanize_hinglish_for_voice(s.hinglish_cue)}."
+                if s.hinglish_cue
+                else ""
+            )
+            cue_line = (
+                f" Dhyan se dekhiye: {humanize_hinglish_for_voice(s.visual_cue_description)}."
+                if s.visual_cue_description
+                else ""
+            )
+            note = (
+                f" Dadi ka khaas tip: {humanize_hinglish_for_voice(s.family_note)}."
+                if s.family_note
+                else ""
+            )
+            lines.append(f"Step {s.step_number}, {spoken_step}{dadi_line}{cue_line}{note}")
         return " ".join(lines)
 
     lines = [f"{recipe.title} — {recipe.subtitle}."]
@@ -63,22 +105,39 @@ def build_narration_script(recipe: PublishedRecipe, lang: str = "en") -> str:
 def build_recipe_ssml(recipe: PublishedRecipe, lang: str = "hinglish", speed: float = 1.0) -> str:
     """Build natural kitchen-paced SSML for the full recipe."""
     _, use_hinglish = _normalize_audio_lang(lang)
-    parts: list[str] = [
-        f"{xml_escape(recipe.title)}. <break time=\"300ms\"/> {xml_escape(recipe.subtitle)}."
-    ]
+    if use_hinglish:
+        parts: list[str] = [
+            f"Namaste! Aaj hum bana rahe hain {xml_escape(recipe.title)}. "
+            f"<break time=\"350ms\"/> {xml_escape(humanize_hinglish_for_voice(recipe.subtitle))}."
+        ]
+    else:
+        parts = [
+            f"{xml_escape(recipe.title)}. <break time=\"300ms\"/> {xml_escape(recipe.subtitle)}."
+        ]
     for s in recipe.steps:
         parts.append("<break time=\"450ms\"/>")
         step_body = (
-            (s.hinglish_instruction or s.hinglish_text or s.instruction)
+            humanize_hinglish_for_voice(s.hinglish_instruction or s.hinglish_text or s.instruction)
             if use_hinglish
             else s.instruction
         )
-        line = f"Step {s.step_number}: {xml_escape(s.title)}. <break time=\"250ms\"/> {xml_escape(step_body)}"
+        step_intro = (
+            f"Step {s.step_number}, {xml_escape(humanize_hinglish_for_voice(s.title))}."
+            if use_hinglish
+            else f"Step {s.step_number}: {xml_escape(s.title)}."
+        )
+        line = f"{step_intro} <break time=\"300ms\"/> {xml_escape(step_body)}"
         if s.visual_cue_description:
-            prefix = "Look for this" if not use_hinglish else "Dhyan se dekho"
-            line += f" <break time=\"300ms\"/> {prefix}: {xml_escape(s.visual_cue_description)}."
+            prefix = "Look for this" if not use_hinglish else "Dhyan se dekhiye"
+            cue_txt = (
+                humanize_hinglish_for_voice(s.visual_cue_description)
+                if use_hinglish
+                else s.visual_cue_description
+            )
+            line += f" <break time=\"300ms\"/> {prefix}: {xml_escape(cue_txt)}."
         if s.family_note:
-            line += f" <break time=\"250ms\"/> Dadi tip: {xml_escape(s.family_note)}."
+            note_txt = humanize_hinglish_for_voice(s.family_note) if use_hinglish else s.family_note
+            line += f" <break time=\"250ms\"/> Dadi ka khaas tip: {xml_escape(note_txt)}."
         parts.append(line)
     return _wrap_ssml(" ".join(parts), speed=speed)
 
@@ -94,20 +153,33 @@ def build_overview_ssml_and_script(
     ing_phrases_ssml: list[str] = []
     for ing in recipe.ingredients:
         q = ing.quantity
-        qty_text = f"{q.min:g} to {q.max:g} {q.unit}" if q.min != q.max else f"{q.min:g} {q.unit}"
-        equiv = f", approx {q.approx_household_equivalent}" if q.approx_household_equivalent else ""
+        if use_hinglish:
+            unit_spoken = humanize_hinglish_for_voice(q.unit)
+            qty_text = (
+                f"{q.min:g} se {q.max:g} {unit_spoken}"
+                if q.min != q.max
+                else f"{q.min:g} {unit_spoken}"
+            )
+            equiv = (
+                f", lagbhag {humanize_hinglish_for_voice(q.approx_household_equivalent)}"
+                if q.approx_household_equivalent
+                else ""
+            )
+        else:
+            qty_text = f"{q.min:g} to {q.max:g} {q.unit}" if q.min != q.max else f"{q.min:g} {q.unit}"
+            equiv = f", approx {q.approx_household_equivalent}" if q.approx_household_equivalent else ""
         ing_phrases_plain.append(f"{ing.name}: {qty_text}{equiv}")
         ing_phrases_ssml.append(
-            f"{xml_escape(ing.name)}, {xml_escape(qty_text)}{xml_escape(equiv)}. <break time=\"250ms\"/>"
+            f"{xml_escape(ing.name)}, {xml_escape(qty_text)}{xml_escape(equiv)}. <break time=\"300ms\"/>"
         )
 
     if use_hinglish:
         intro_plain = (
-            f"{recipe.title} ke calibrated ingredients ({len(recipe.ingredients)} items): "
+            f"Namaste! Chaliye {recipe.title} ki samagri note kar lijiye ({len(recipe.ingredients)} items): "
             + "; ".join(ing_phrases_plain)
         )
         intro_ssml = (
-            f"{xml_escape(recipe.title)} ke calibrated ingredients. <break time=\"350ms\"/> "
+            f"Namaste! Chaliye {xml_escape(recipe.title)} ki samagri note kar lijiye. <break time=\"400ms\"/> "
             + " ".join(ing_phrases_ssml)
         )
     else:
@@ -129,30 +201,46 @@ def build_step_ssml_and_script(
 ) -> tuple[str, str]:
     """Build Hinglish/English step narration SSML + plain script including visual cues."""
     _, use_hinglish = _normalize_audio_lang(lang)
-    body = (
+    raw_body = (
         (step.hinglish_instruction or step.hinglish_text or step.instruction)
         if use_hinglish
         else step.instruction
     )
-    cue_prefix = "Look for this" if not use_hinglish else "Dhyan se dekho"
-    plain_parts = [f"Step {step.step_number}: {step.title}.", body]
+    body = humanize_hinglish_for_voice(raw_body) if use_hinglish else raw_body
+    title_spoken = humanize_hinglish_for_voice(step.title) if use_hinglish else step.title
+    cue_desc = (
+        humanize_hinglish_for_voice(step.visual_cue_description)
+        if (use_hinglish and step.visual_cue_description)
+        else step.visual_cue_description
+    )
+    cue_prefix = "Dhyan se dekhiye" if use_hinglish else "Look for this"
+    header = (
+        f"Step {step.step_number}: chaliye {title_spoken} karte hain."
+        if use_hinglish
+        else f"Step {step.step_number}: {title_spoken}."
+    )
+    plain_parts = [header, body]
     ssml_parts = [
-        f"Step {step.step_number}: {xml_escape(step.title)}.",
+        xml_escape(header),
         "<break time=\"350ms\"/>",
         xml_escape(body),
     ]
-    if step.visual_cue_description:
-        plain_parts.append(f"{cue_prefix}: {step.visual_cue_description}.")
+    if cue_desc:
+        plain_parts.append(f"{cue_prefix}: {cue_desc}.")
         ssml_parts.append(
-            f"<break time=\"300ms\"/> {cue_prefix}: {xml_escape(step.visual_cue_description)}."
+            f"<break time=\"350ms\"/> {cue_prefix}: {xml_escape(cue_desc)}."
         )
     if step.ask_dadi_cue:
         note_txt = step.family_note or step.ask_dadi_cue
-        plain_parts.append(f"Ask Dadi note: {note_txt}.")
-        ssml_parts.append(f"<break time=\"250ms\"/> Ask Dadi note: {xml_escape(note_txt)}.")
+        note_spoken = humanize_hinglish_for_voice(note_txt) if use_hinglish else note_txt
+        label = "Dadi se poochhne wali baat" if use_hinglish else "Ask Dadi note"
+        plain_parts.append(f"{label}: {note_spoken}.")
+        ssml_parts.append(f"<break time=\"300ms\"/> {label}: {xml_escape(note_spoken)}.")
     elif step.family_note:
-        plain_parts.append(f"Dadi note: {step.family_note}.")
-        ssml_parts.append(f"<break time=\"250ms\"/> Dadi note: {xml_escape(step.family_note)}.")
+        note_spoken = humanize_hinglish_for_voice(step.family_note) if use_hinglish else step.family_note
+        label = "Dadi ka khaas tip" if use_hinglish else "Dadi note"
+        plain_parts.append(f"{label}: {note_spoken}.")
+        ssml_parts.append(f"<break time=\"300ms\"/> {label}: {xml_escape(note_spoken)}.")
     return _wrap_ssml(" ".join(ssml_parts), speed=speed), " ".join(plain_parts)
 
 
