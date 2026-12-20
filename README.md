@@ -123,6 +123,8 @@ flowchart TB
     APIGW -->|"Live Frame Evaluation"| Agents
 ```
 
+![Andaaz Se System Architecture](docs/architecture-diagram.png)
+
 ---
 
 ## AWS Services Used
