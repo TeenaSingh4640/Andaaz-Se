@@ -222,4 +222,3 @@ npm run dev -- --host 127.0.0.1 --port 5173
 - **Built For:** AWS Hackathon — **Andaaz Se** (*Winter Recipes & Culinary Multimodal AI*)
 - **Team:** **Team Gradient** (Teena, Prarit Arora, Lokesh Yadav)
 - **AWS Open-Source Stack:** Built using Strands Agents SDK (`strands-agents`), Cedar Policy Engine (`cedarpy`), AWS SAM CLI, and LocalStack.
-- **License:** Distributed under the **MIT License** for hackathon evaluation, learning, and open-source collaboration.
