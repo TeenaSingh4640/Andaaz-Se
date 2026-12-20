@@ -200,21 +200,18 @@ Resources:
   TranscribeFunction:
     Type: AWS::Serverless::Function
     Properties:
-      Runtime: python3.12
-      CodeUri: ..
-      Handler: backend.lambdas.transcribe_service.lambda_handler
+      PackageType: Image
+      MemorySize: 2048
       Timeout: 600
+      ImageConfig:
+        Command: ["backend.lambdas.local_asr.lambda_handler"]
       Policies:
         - S3CrudPolicy:
             BucketName: !Ref MediaBucket
-        - Statement:
-            - Effect: Allow
-              Action:
-                - transcribe:StartTranscriptionJob
-                - transcribe:GetTranscriptionJob
-                - transcribe:CreateVocabulary
-                - transcribe:GetVocabulary
-              Resource: "*"
+    Metadata:
+      DockerTag: asr-whisper-v1
+      DockerContext: ..
+      Dockerfile: backend/containers/media/Dockerfile
 
   DetectMomentsFunction:
     Type: AWS::Serverless::Function
@@ -309,6 +306,11 @@ Resources:
             BucketName: !Ref MediaBucket
         - DynamoDBCrudPolicy:
             TableName: !Ref RecipesTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - polly:SynthesizeSpeech
+              Resource: "*"
 
   AndaazSeStateMachine:
     Type: AWS::Serverless::StateMachine
@@ -386,6 +388,12 @@ Resources:
             RestApiId: !Ref AndaazApi
             Path: /demo/audio
             Method: POST
+        DemoStepAudio:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AndaazApi
+            Path: /recipes/demo-gajar-ka-halwa/steps/{step_id}/audio
+            Method: GET
         DemoPanCheck:
           Type: Api
           Properties:
@@ -446,6 +454,14 @@ Resources:
             RestApiId: !Ref AndaazApi
             Path: /recipes/{recipe_id}/audio
             Method: POST
+            Auth:
+              Authorizer: CognitoAuthorizer
+        RecipeStepAudio:
+          Type: Api
+          Properties:
+            RestApiId: !Ref AndaazApi
+            Path: /recipes/{recipe_id}/steps/{step_id}/audio
+            Method: GET
             Auth:
               Authorizer: CognitoAuthorizer
         DeleteRecipe:

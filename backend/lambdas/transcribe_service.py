@@ -33,6 +33,20 @@ HINGLISH_CUSTOM_VOCAB = [
     "caramelize",
 ]
 
+REGIONAL_LANGUAGE_OPTIONS = [
+    "hi-IN",
+    "en-IN",
+    "ur-IN",
+    "kn-IN",
+    "bn-IN",
+    "ta-IN",
+    "te-IN",
+    "mr-IN",
+    "gu-IN",
+    "pa-IN",
+    "ml-IN",
+]
+
 
 def ensure_custom_vocabulary(
     vocab_name: str,
@@ -158,6 +172,7 @@ def _run_transcribe_job(
     output_key: str,
     language_code: str | None = None,
     identify_multi: bool = False,
+    identify_language: bool = False,
     vocab_name: str | None = None,
 ) -> dict[str, Any]:
     kwargs: dict[str, Any] = {
@@ -166,7 +181,14 @@ def _run_transcribe_job(
         "OutputBucketName": bucket,
         "OutputKey": output_key,
     }
-    if identify_multi:
+    if identify_language:
+        kwargs["IdentifyLanguage"] = True
+        kwargs["LanguageOptions"] = REGIONAL_LANGUAGE_OPTIONS
+        if vocab_name:
+            kwargs["LanguageIdSettings"] = {
+                "hi-IN": {"VocabularyName": vocab_name},
+            }
+    elif identify_multi:
         kwargs["IdentifyMultipleLanguages"] = True
         kwargs["LanguageOptions"] = ["hi-IN", "en-IN"]
         if vocab_name:
@@ -181,13 +203,23 @@ def _run_transcribe_job(
     transcribe.start_transcription_job(**kwargs)
     for _ in range(120):
         status_resp = transcribe.get_transcription_job(TranscriptionJobName=job_name)
-        status = status_resp["TranscriptionJob"]["TranscriptionJobStatus"]
+        job_meta = status_resp["TranscriptionJob"]
+        status = job_meta["TranscriptionJobStatus"]
         if status == "COMPLETED":
             obj = s3.get_object(Bucket=bucket, Key=output_key)
-            return json.loads(obj["Body"].read().decode("utf-8"))
+            payload = json.loads(obj["Body"].read().decode("utf-8"))
+            detected = (
+                job_meta.get("LanguageCode")
+                or (payload.get("results") or {}).get("language_code")
+                or (job_meta.get("LanguageCodes") or [{}])[0].get("LanguageCode")
+            )
+            if detected:
+                payload["detected_language"] = str(detected).split("-")[0].lower()
+                payload.setdefault("results", {})["language_code"] = str(detected)
+            return payload
         if status == "FAILED":
             raise RuntimeError(
-                f"Transcribe job {job_name} failed: {status_resp['TranscriptionJob'].get('FailureReason')}"
+                f"Transcribe job {job_name} failed: {job_meta.get('FailureReason')}"
             )
         time.sleep(5)
     raise TimeoutError(f"Transcribe job {job_name} timed out")
@@ -214,21 +246,36 @@ def lambda_handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]
     suffix = int(time.time())
 
     output_key = f"recipes/{recipe_id}/transcript.json"
-    mode = "multi_lang"
+    mode = "auto_identify_language"
+    detected_lang = "multi"
 
     try:
-        transcript = _run_transcribe_job(
-            transcribe=transcribe,
-            s3=s3,
-            bucket=cfg.s3_bucket,
-            job_name=f"andaaz-{recipe_id}-multi-{suffix}",
-            media_uri=media_uri,
-            output_key=output_key,
-            identify_multi=True,
-            vocab_name=vocab_name,
-        )
+        try:
+            transcript = _run_transcribe_job(
+                transcribe=transcribe,
+                s3=s3,
+                bucket=cfg.s3_bucket,
+                job_name=f"andaaz-{recipe_id}-autolang-{suffix}",
+                media_uri=media_uri,
+                output_key=output_key,
+                identify_language=True,
+                vocab_name=vocab_name,
+            )
+        except Exception:
+            mode = "multi_lang"
+            transcript = _run_transcribe_job(
+                transcribe=transcribe,
+                s3=s3,
+                bucket=cfg.s3_bucket,
+                job_name=f"andaaz-{recipe_id}-multi-{suffix}",
+                media_uri=media_uri,
+                output_key=output_key,
+                identify_multi=True,
+                vocab_name=vocab_name,
+            )
+        detected_lang = str(transcript.get("detected_language") or "multi")
         if timestamp_quality_degraded(transcript):
-            raise ValueError("Multi-language timestamps degraded; falling back to dual merge")
+            raise ValueError("Auto-detected timestamps degraded; falling back to dual merge")
     except Exception:
         mode = "dual_merge_fallback"
         hi_json = _run_transcribe_job(
@@ -251,6 +298,7 @@ def lambda_handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]
             language_code="en-IN",
         )
         transcript = merge_dual_transcripts(hi_json, en_json)
+        detected_lang = "hi-en"
         s3.put_object(
             Bucket=cfg.s3_bucket,
             Key=output_key,
@@ -261,5 +309,6 @@ def lambda_handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]
     return {
         "recipe_id": recipe_id,
         "transcript_key": output_key,
+        "detected_language": detected_lang,
         "mode": mode,
     }

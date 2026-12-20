@@ -9,8 +9,12 @@ from pathlib import Path
 from typing import Any
 
 import cv2
-import mediapipe as mp
 import numpy as np
+
+try:
+    import mediapipe as mp
+except ImportError:
+    mp = None  # type: ignore[assignment]
 
 MODEL_PATH = Path(__file__).resolve().parent / "models" / "hand_landmarker.task"
 _LANDMARKER_LOCK = threading.Lock()
@@ -44,7 +48,7 @@ class HandObservation:
 
 def _get_landmarker() -> Any | None:
     global _LANDMARKER_INSTANCE, _LANDMARKER_INIT_FAILED
-    if _LANDMARKER_INIT_FAILED or not MODEL_PATH.exists():
+    if mp is None or _LANDMARKER_INIT_FAILED or not MODEL_PATH.exists():
         return None
     if _LANDMARKER_INSTANCE is None:
         with _LANDMARKER_LOCK:

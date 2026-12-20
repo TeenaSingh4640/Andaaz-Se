@@ -1,14 +1,15 @@
 import { useEffect, useState } from 'react'
-import { ArrowRight, BookOpen, Columns2, Loader2, Sparkles } from 'lucide-react'
+import { Loader2, Plus, UtensilsCrossed } from 'lucide-react'
 import { fetchRecipeLibrary, type AuthSession } from '../api'
 import type { RecipeLibraryItem } from '../types'
 
 interface Props {
   session: AuthSession
+  onAnalyzeNew?: () => void
   onOpenRecipe: (recipeId: string) => void
 }
 
-export function RecipeLibraryView({ session, onOpenRecipe }: Props) {
+export function RecipeLibraryView({ session, onAnalyzeNew, onOpenRecipe }: Props) {
   const [recipes, setRecipes] = useState<RecipeLibraryItem[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -46,87 +47,88 @@ export function RecipeLibraryView({ session, onOpenRecipe }: Props) {
 
   return (
     <section className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E5C9A8] bg-[#FFFDF8] p-5 shadow-sm">
-        <div className="flex items-center gap-2.5">
-          <BookOpen className="h-5 w-5 text-[#9E3B1F]" />
-          <div>
-            <h2 className="text-xl font-extrabold text-[#2D211B]">
-              Family Recipe Library &amp; Dish Comparison
-            </h2>
-            <p className="text-xs text-[#6B5447]">
-              Browse saved kitchen recordings or select any 2 recipes to compare calibrated
-              ingredients &amp; moments side by side.
-            </p>
-          </div>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 className="text-2xl font-extrabold tracking-tight text-[#231915]">Recipe Library</h2>
+          <p className="mt-1 text-xs text-[#6D594D]">
+            Calibrated family recipes analyzed from cooking videos. Select any two to compare side
+            by side.
+          </p>
         </div>
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-[#F4E9DA] px-3 py-1 text-xs font-semibold text-[#5B4538]">
-          <Columns2 className="h-3.5 w-3.5 text-[#9E3B1F]" />
-          Compare selected: {compareIds.length}/2
-        </span>
+
+        {onAnalyzeNew && (
+          <button
+            type="button"
+            onClick={onAnalyzeNew}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#A83B1E] px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-[#8E3016]"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Analyze New Video
+          </button>
+        )}
       </div>
 
       {loading && (
-        <div className="flex items-center gap-2 text-sm text-[#6B5447]">
-          <Loader2 className="h-4 w-4 animate-spin text-[#9E3B1F]" />
+        <div className="flex items-center gap-2 text-sm text-[#6D594D]">
+          <Loader2 className="h-4 w-4 animate-spin text-[#A83B1E]" />
           Loading recipe library...
         </div>
       )}
 
       {error && (
-        <div className="rounded-xl bg-red-50 p-3 text-xs text-red-800 ring-1 ring-red-200">
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
           {error}
         </div>
       )}
 
-      <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+      <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
         {recipes.map((rec) => {
           const isSelected = compareIds.includes(rec.recipe_id)
           return (
             <article
               key={rec.recipe_id}
-              className={`flex flex-col justify-between rounded-2xl border p-5 shadow-sm transition ${
-                isSelected
-                  ? 'border-[#9E3B1F] bg-amber-50/40 ring-1 ring-[#9E3B1F]'
-                  : 'border-[#E5C9A8] bg-[#FFFDF8]'
+              className={`flex flex-col justify-between overflow-hidden rounded-2xl border bg-white shadow-[0_4px_18px_rgb(35,25,21,0.03)] transition ${
+                isSelected ? 'border-[#A83B1E] ring-1 ring-[#A83B1E]/30' : 'border-[#E8DDD0]'
               }`}
             >
               <div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="rounded-full bg-[#F4E9DA] px-2.5 py-0.5 text-[10px] font-bold uppercase text-[#5B4538]">
-                    {rec.is_demo ? 'Sample Video' : rec.cuisine || 'Family Video'}
+                <div className="flex items-center justify-between bg-[#FAF6F0] px-4 py-3 border-b border-[#EFE6DA]">
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-white px-2.5 py-0.5 text-[10px] font-bold text-[#6D594D] ring-1 ring-[#E8DDD0]">
+                    <UtensilsCrossed className="h-2.5 w-2.5 text-[#A83B1E]" />
+                    {rec.is_demo ? 'Sample Recipe' : rec.cuisine || 'Home Cooking'}
                   </span>
-                  <span className="font-mono text-[10px] text-[#6B5447]">{rec.status}</span>
+                  <span className="font-mono text-[11px] font-semibold text-[#6D594D]">
+                    {rec.moments_count} moments
+                  </span>
                 </div>
-                <h3 className="mt-2 text-lg font-extrabold text-[#2D211B]">{rec.title}</h3>
-                {rec.subtitle && (
-                  <p className="mt-1 line-clamp-2 text-xs text-[#6B5447]">{rec.subtitle}</p>
-                )}
-                <div className="mt-3 flex flex-wrap gap-2 text-[11px] font-semibold text-[#5B4538]">
-                  <span className="rounded-lg bg-[#FBF6EE] px-2 py-1 ring-1 ring-[#EFE3D2]">
-                    {rec.ingredients_count} ingredients
-                  </span>
-                  <span className="rounded-lg bg-[#FBF6EE] px-2 py-1 ring-1 ring-[#EFE3D2]">
-                    {rec.moments_count} CV moments
-                  </span>
+
+                <div className="p-4">
+                  <h3 className="text-base font-extrabold text-[#231915]">{rec.title}</h3>
+                  {rec.subtitle && (
+                    <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-[#6D594D]">
+                      {rec.subtitle}
+                    </p>
+                  )}
                 </div>
               </div>
 
-              <div className="mt-4 flex items-center justify-between gap-2 border-t border-[#EFE3D2] pt-3">
-                <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-[#5B4538]">
+              <div className="flex items-center justify-between gap-2 border-t border-[#F2EAE0] px-4 py-3">
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-[#6D594D]">
                   <input
                     type="checkbox"
                     checked={isSelected}
                     onChange={() => toggleCompare(rec.recipe_id)}
+                    className="h-3.5 w-3.5 rounded accent-[#A83B1E]"
                   />
                   Compare
                 </label>
+
                 <button
                   type="button"
                   onClick={() => onOpenRecipe(rec.recipe_id)}
-                  className="inline-flex items-center gap-1 rounded-xl bg-[#9E3B1F] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#822F17]"
+                  className="rounded-xl bg-[#A83B1E] px-4 py-1.5 text-xs font-bold text-white hover:bg-[#8E3016]"
                 >
                   Open
-                  <ArrowRight className="h-3.5 w-3.5" />
                 </button>
               </div>
             </article>
@@ -134,46 +136,101 @@ export function RecipeLibraryView({ session, onOpenRecipe }: Props) {
         })}
       </div>
 
-      {/* Side-by-Side Dish Comparison Panel */}
+      {/* Crisp Side-by-Side Comparison Table matching Stitch Screen 6 */}
       {comparedRecipes.length === 2 && (
-        <section className="rounded-2xl border border-[#9E3B1F]/40 bg-[#FFFDF8] p-5 shadow-sm">
-          <div className="flex items-center gap-2 border-b border-[#EFE3D2] pb-3">
-            <Sparkles className="h-4 w-4 text-[#9E3B1F]" />
-            <h3 className="text-base font-extrabold text-[#2D211B]">
-              Side-by-Side Dish Comparison
-            </h3>
+        <section className="rounded-2xl border border-[#E8DDD0] bg-white p-5 shadow-[0_4px_20px_rgb(35,25,21,0.03)]">
+          <div className="flex items-center justify-between pb-3">
+            <h3 className="text-base font-extrabold text-[#231915]">Side-by-Side Comparison</h3>
+            <span className="font-mono text-xs text-[#6D594D]">2 recipes selected</span>
           </div>
-          <div className="mt-4 grid gap-4 md:grid-cols-2">
-            {comparedRecipes.map((item) => (
-              <div
-                key={item.recipe_id}
-                className="rounded-xl border border-[#E5C9A8] bg-[#FBF6EE] p-4"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <h4 className="text-base font-extrabold text-[#2D211B]">{item.title}</h4>
-                  <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#9E3B1F] ring-1 ring-[#E2CBB2]">
-                    {item.cuisine || 'Home Cooking'}
-                  </span>
-                </div>
-                <p className="mt-1 text-xs text-[#6B5447]">
-                  {item.moments_count} moments · {item.steps_count} steps · {item.ingredients_count}{' '}
-                  calibrated ingredients
-                </p>
-                <ul className="mt-3 space-y-1.5 text-xs">
-                  {item.ingredients.map((ing, i) => (
-                    <li
-                      key={i}
-                      className="flex items-center justify-between rounded-lg bg-white px-2.5 py-1.5 ring-1 ring-[#EFE3D2]"
-                    >
-                      <span className="font-semibold capitalize text-[#2D211B]">{ing.name}</span>
-                      <span className="font-mono font-bold text-[#9E3B1F]">
-                        {ing.quantity.min}–{ing.quantity.max} {ing.quantity.unit}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ))}
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-[#EFE6DA] text-[#6D594D]">
+                  <th className="py-2.5 pr-4 font-semibold">Metric / Ingredient</th>
+                  <th className="py-2.5 px-4 text-sm font-extrabold text-[#231915]">
+                    {comparedRecipes[0].title}
+                  </th>
+                  <th className="py-2.5 pl-4 text-sm font-extrabold text-[#231915]">
+                    {comparedRecipes[1].title}
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#F2EAE0]">
+                <tr>
+                  <td className="py-3 pr-4 font-medium text-[#6D594D]">Cuisine</td>
+                  <td className="py-3 px-4 font-semibold text-[#231915]">
+                    {comparedRecipes[0].cuisine || 'Home Cooking'}
+                  </td>
+                  <td className="py-3 pl-4 font-semibold text-[#231915]">
+                    {comparedRecipes[1].cuisine || 'Home Cooking'}
+                  </td>
+                </tr>
+                <tr>
+                  <td className="py-3 pr-4 font-medium text-[#6D594D]">Detected Moments</td>
+                  <td className="py-3 px-4 font-mono font-semibold">
+                    {comparedRecipes[0].moments_count} moments
+                  </td>
+                  <td className="py-3 pl-4 font-mono font-semibold">
+                    {comparedRecipes[1].moments_count} moments
+                  </td>
+                </tr>
+                <tr>
+                  <td className="py-3 pr-4 font-medium text-[#6D594D]">Ingredients Count</td>
+                  <td className="py-3 px-4 font-mono font-semibold">
+                    {comparedRecipes[0].ingredients_count} items
+                  </td>
+                  <td className="py-3 pl-4 font-mono font-semibold">
+                    {comparedRecipes[1].ingredients_count} items
+                  </td>
+                </tr>
+                {Array.from({
+                  length: Math.max(
+                    comparedRecipes[0].ingredients.length,
+                    comparedRecipes[1].ingredients.length
+                  ),
+                })
+                  .slice(0, 6)
+                  .map((_, idx) => {
+                    const leftIng = comparedRecipes[0].ingredients[idx]
+                    const rightIng = comparedRecipes[1].ingredients[idx]
+                    return (
+                      <tr key={idx}>
+                        <td className="py-2.5 pr-4 font-medium text-[#6D594D]">
+                          Ingredient #{idx + 1}
+                        </td>
+                        <td className="py-2.5 px-4">
+                          {leftIng ? (
+                            <span>
+                              <strong className="capitalize text-[#231915]">{leftIng.name}</strong>{' '}
+                              <span className="font-mono text-[#1F6E52]">
+                                ({leftIng.quantity.min}–{leftIng.quantity.max}{' '}
+                                {leftIng.quantity.unit})
+                              </span>
+                            </span>
+                          ) : (
+                            <span className="text-[#B8A99D]">—</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 pl-4">
+                          {rightIng ? (
+                            <span>
+                              <strong className="capitalize text-[#231915]">{rightIng.name}</strong>{' '}
+                              <span className="font-mono text-[#1F6E52]">
+                                ({rightIng.quantity.min}–{rightIng.quantity.max}{' '}
+                                {rightIng.quantity.unit})
+                              </span>
+                            </span>
+                          ) : (
+                            <span className="text-[#B8A99D]">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    )
+                  })}
+              </tbody>
+            </table>
           </div>
         </section>
       )}

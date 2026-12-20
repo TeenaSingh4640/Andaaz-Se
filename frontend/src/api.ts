@@ -70,8 +70,14 @@ export async function fetchDemoBundle(): Promise<DemoBundle> {
 export async function requestRecipeAudio(
   session: AuthSession,
   recipeId: string,
-  lang: 'en' | 'hi',
-  isDemo: boolean
+  lang: 'hinglish' | 'english' | 'en' | 'hi',
+  isDemo: boolean,
+  options?: {
+    scope?: 'full' | 'overview' | 'step' | 'review'
+    stepIndex?: number
+    momentId?: string
+    speed?: number
+  }
 ): Promise<PollyAudioResponse> {
   const url = isDemo
     ? `${API_BASE}/demo/audio`
@@ -79,11 +85,40 @@ export async function requestRecipeAudio(
   const res = await fetch(url, {
     method: 'POST',
     headers: buildHeaders(session),
-    body: JSON.stringify({ lang }),
+    body: JSON.stringify({
+      lang,
+      scope: options?.scope || 'full',
+      step_index: options?.stepIndex ?? null,
+      moment_id: options?.momentId ?? null,
+      speed: options?.speed ?? 1.0,
+    }),
   })
   if (!res.ok) {
     const err = await res.json().catch(() => ({}))
     throw new Error(err.detail || err.error || `Audio synthesis failed (${res.status})`)
+  }
+  return res.json()
+}
+
+export async function requestStepAudio(
+  session: AuthSession,
+  recipeId: string,
+  stepIndex: number,
+  lang: 'hinglish' | 'english' | 'en' | 'hi' = 'hinglish',
+  speed = 1.0
+): Promise<PollyAudioResponse> {
+  const res = await fetch(
+    `${API_BASE}/recipes/${encodeURIComponent(recipeId)}/steps/${stepIndex}/audio?lang=${encodeURIComponent(
+      lang
+    )}&speed=${encodeURIComponent(String(speed))}`,
+    {
+      method: 'GET',
+      headers: buildHeaders(session, false),
+    }
+  )
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}))
+    throw new Error(err.detail || err.error || `Step audio synthesis failed (${res.status})`)
   }
   return res.json()
 }
@@ -211,6 +246,34 @@ export function subscribeToRecipeStream(
   onUpdate: (data: RecipeStatusResponse) => void,
   onError: (msg: string) => void
 ): () => void {
+  let cancelled = false
+  let fallbackTimer: ReturnType<typeof globalThis.setInterval> | undefined
+
+  const startPollingFallback = () => {
+    if (fallbackTimer !== undefined || cancelled) return
+    const pollOnce = () => {
+      void fetchRecipeStatus(session, recipeId)
+        .then((next) => {
+          if (cancelled) return
+          onUpdate(next)
+          if (
+            next.status === 'PUBLISHED' ||
+            next.status === 'AWAITING_HUMAN_REVIEW' ||
+            next.status === 'FAILED'
+          ) {
+            if (fallbackTimer !== undefined) globalThis.clearInterval(fallbackTimer)
+          }
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            onError(err instanceof Error ? err.message : 'Status polling error')
+          }
+        })
+    }
+    pollOnce()
+    fallbackTimer = globalThis.setInterval(pollOnce, 1200)
+  }
+
   if (typeof window !== 'undefined' && typeof EventSource !== 'undefined') {
     const uidParam = session.userId ? `?uid=${encodeURIComponent(session.userId)}` : ''
     const es = new EventSource(
@@ -233,38 +296,19 @@ export function subscribeToRecipeStream(
     }
     es.onerror = () => {
       es.close()
-      void fetchRecipeStatus(session, recipeId)
-        .then(onUpdate)
-        .catch((err) =>
-          onError(err instanceof Error ? err.message : 'Stream connection interrupted')
-        )
+      startPollingFallback()
     }
-    return () => es.close()
+    return () => {
+      cancelled = true
+      es.close()
+      if (fallbackTimer !== undefined) globalThis.clearInterval(fallbackTimer)
+    }
   }
 
-  let cancelled = false
-  const timer = globalThis.setInterval(async () => {
-    try {
-      const next = await fetchRecipeStatus(session, recipeId)
-      if (!cancelled) {
-        onUpdate(next)
-        if (
-          next.status === 'PUBLISHED' ||
-          next.status === 'AWAITING_HUMAN_REVIEW' ||
-          next.status === 'FAILED'
-        ) {
-          globalThis.clearInterval(timer)
-        }
-      }
-    } catch (err) {
-      if (!cancelled) {
-        onError(err instanceof Error ? err.message : 'Status polling error')
-      }
-    }
-  }, 450)
+  startPollingFallback()
   return () => {
     cancelled = true
-    globalThis.clearInterval(timer)
+    if (fallbackTimer !== undefined) globalThis.clearInterval(fallbackTimer)
   }
 }
 

@@ -555,3 +555,363 @@ def test_open_ended_conservative_density_and_live_default(monkeypatch):
     assert novel["density_min"] <= 0.45
     assert novel["density_max"] >= 0.95
     assert novel["density_uncertainty_penalty"] >= 0.15
+
+
+def test_kannada_and_bengali_to_hinglish_conversion():
+    from backend.lambdas.moment_detector import build_extraction_summary, detect_moments_from_transcript
+    from backend.shared.hinglish_converter import convert_text_to_bilingual
+
+    # Kannada instruction -> Romanized Hinglish + English hint
+    kn_text = "ಸ್ವಲ್ಪ ಉಪ್ಪು ಮತ್ತು ಎಣ್ಣೆ ಹಾಕಿರಿ"
+    kn_res = convert_text_to_bilingual(kn_text)
+    assert kn_res["source_language"] == "kn"
+    assert kn_res["hinglish"].isascii()
+    assert "thoda sa" in kn_res["hinglish"].lower()
+    assert "namak" in kn_res["hinglish"].lower()
+    assert "dalo" in kn_res["hinglish"].lower()
+
+    # Bengali instruction -> Romanized Hinglish + English hint
+    bn_text = "একটু হলুদ আর তেল দাও"
+    bn_res = convert_text_to_bilingual(bn_text)
+    assert bn_res["source_language"] == "bn"
+    assert bn_res["hinglish"].isascii()
+    assert "thoda sa" in bn_res["hinglish"].lower()
+    assert "haldi" in bn_res["hinglish"].lower()
+    assert "tel" in bn_res["hinglish"].lower()
+    assert "dalo" in bn_res["hinglish"].lower()
+
+    # Moment detector + extraction summary on Bengali Transcribe JSON
+    bn_transcript = {
+        "results": {
+            "language_code": "bn-IN",
+            "items": [
+                {"type": "pronunciation", "start_time": "1.0", "end_time": "1.4", "alternatives": [{"content": "একটু", "confidence": "0.95"}]},
+                {"type": "pronunciation", "start_time": "1.4", "end_time": "1.8", "alternatives": [{"content": "হলুদ", "confidence": "0.95"}]},
+                {"type": "pronunciation", "start_time": "1.8", "end_time": "2.2", "alternatives": [{"content": "দাও", "confidence": "0.95"}]},
+            ],
+        }
+    }
+    moments = detect_moments_from_transcript("rec_bn", bn_transcript)
+    assert len(moments) >= 1
+    assert moments[0].hinglish_phrase is not None
+    assert "haldi" in moments[0].hinglish_phrase.lower()
+    assert moments[0].source_language == "bn"
+
+    summary = build_extraction_summary("rec_bn", bn_transcript, moments, filename="aloo_posto.mp4")
+    assert summary.source_language == "Bengali"
+    assert summary.hinglish_transcript.isascii()
+    assert "haldi" in summary.hinglish_transcript.lower()
+
+
+def test_bilingual_recipe_writer_and_polly_narration(monkeypatch):
+    from backend.agents.recipe_agent import RecipeWriterAgent
+    from backend.lambdas.confidence_gate import evaluate_moment_gate
+    from backend.lambdas.polly_service import build_narration_script
+    from backend.shared.config import load_config
+    from backend.shared.schemas import (
+        CalibratedQuantity,
+        DetectedMoment,
+        GestureAnalysis,
+        VerifiedMoment,
+        VisionMomentAnalysis,
+        VisionQuantity,
+        VisualCue,
+    )
+
+    monkeypatch.setenv("USE_MOCK_LLM", "true")
+    cfg = load_config()
+    moment = DetectedMoment(
+        moment_id="m_bn_1",
+        recipe_id="rec_bilingual",
+        start_ms=1000,
+        end_ms=3500,
+        spoken_text="একটু হলুদ দাও",
+        hinglish_phrase="thoda sa haldi dalo",
+        source_language="bn",
+        matched_phrase="thoda sa",
+        ingredient_guess="turmeric (haldi)",
+        type="quantity",
+        keyframe_keys=["recipes/rec_bilingual/frames/m_bn_1_0.jpg"],
+    )
+    vision = VisionMomentAnalysis(
+        moment_id="m_bn_1",
+        spoken_phrase="একটু হলুদ দাও",
+        hinglish_phrase="thoda sa haldi dalo",
+        english_translation="Add a little turmeric",
+        ingredient="turmeric (haldi)",
+        action="add",
+        gesture_analysis=GestureAnalysis(
+            hand_or_utensil="spoon tip",
+            fill_observation="half tsp yellow powder",
+            reference_comparison="about 1/2 teaspoon",
+        ),
+        quantity=VisionQuantity(min=2.0, max=3.0, unit="g", basis="gesture"),
+        visual_cue=VisualCue(description="turmeric blooms in warm oil", best_frame_index=0),
+        confidence="high",
+        evidence=["clear spoon view"],
+    )
+    gate = evaluate_moment_gate(moment, vision)
+    verified = VerifiedMoment(
+        moment=moment,
+        vision=vision,
+        gate=gate,
+        calibrated_quantity=CalibratedQuantity(
+            min=vision.quantity.min,
+            max=vision.quantity.max,
+            unit=vision.quantity.unit,
+            source="seen",
+            confidence=vision.confidence,
+        ),
+    )
+    writer = RecipeWriterAgent(cfg)
+    recipe = writer.write_recipe(
+        recipe_id="rec_bilingual",
+        title="Aloo Posto",
+        owner_id="fam_1",
+        verified_moments=[verified],
+    )
+    assert len(recipe.steps) == 1
+    step = recipe.steps[0]
+    assert step.hinglish_instruction
+    assert "haldi" in step.hinglish_instruction.lower()
+    assert step.instruction
+    assert step.hinglish_cue == "thoda sa haldi dalo"
+
+    hi_script = build_narration_script(recipe, lang="hi")
+    assert step.hinglish_instruction in hi_script
+
+
+def test_multilingual_urdu_kannada_bengali_normalizer_preserves_ranges(monkeypatch):
+    from backend.lambdas.hinglish_normalizer import HinglishNormalizer, normalize_detected_moments
+    from backend.shared.config import load_config
+    from backend.shared.hinglish_converter import convert_text_to_bilingual
+    from backend.shared.schemas import DetectedMoment
+
+    monkeypatch.setenv("USE_MOCK_LLM", "true")
+    normalizer = HinglishNormalizer(config=load_config())
+
+    # Verify Urdu detection + conversion
+    ur = convert_text_to_bilingual("تھوڑا سا نمک اور پیاز ڈالو")
+    assert ur["source_language"] == "ur"
+    assert ur["hinglish"].isascii()
+    assert "namak" in ur["hinglish"].lower()
+    assert "pyaaz" in ur["hinglish"].lower()
+    assert "dalo" in ur["hinglish"].lower()
+
+    segs = normalizer.normalize_segments(
+        [
+            {"segment_id": "m_ur", "start_ms": 1000, "end_ms": 3500, "text": "تھوڑا سا گھی 30-45 g کڑاہی میں ڈالو", "language": "ur"},
+            {"segment_id": "m_kn", "start_ms": 4000, "end_ms": 6500, "text": "ಸ್ವಲ್ಪ ಉಪ್ಪು ಹಾಕಿರಿ", "language": "kn"},
+            {"segment_id": "m_bn", "start_ms": 7000, "end_ms": 9500, "text": "একটু হলুদ দাও", "language": "bn"},
+        ]
+    )
+    assert len(segs) == 3
+    assert segs[0].detected_language == "Urdu"
+    assert segs[0].original_text == "تھوڑا سا گھی 30-45 g کڑاہی میں ڈالو"
+    assert "30-45" in segs[0].hinglish_text
+    assert segs[0].start_ms == 1000 and segs[0].end_ms == 3500
+    assert segs[1].detected_language == "Kannada"
+    assert "namak" in segs[1].hinglish_text.lower()
+    assert segs[2].detected_language == "Bengali"
+    assert "haldi" in segs[2].hinglish_text.lower()
+
+    dm = DetectedMoment(
+        moment_id="m_ur_1",
+        recipe_id="rec_ur",
+        start_ms=1000,
+        end_ms=3500,
+        spoken_text="تھوڑا سا نمک ڈالو",
+        source_language="ur",
+        ingredient_guess="salt",
+        type="quantity",
+    )
+    enriched = normalize_detected_moments([dm], language_hint="ur", config=load_config())
+    assert enriched[0].detected_language == "Urdu"
+    assert enriched[0].original_text == "تھوڑا سا نمک ڈالو"
+    assert enriched[0].hinglish_text and "namak" in enriched[0].hinglish_text.lower()
+
+
+def test_polly_ssml_builder_and_s3_caching_handler(monkeypatch):
+    import io
+    from botocore.exceptions import ClientError
+
+    from backend.lambdas import polly_service
+    from backend.lambdas.polly_service import (
+        build_overview_ssml_and_script,
+        build_step_ssml_and_script,
+        synthesize_recipe_audio,
+    )
+    from backend.lambdas.api_handlers import build_demo_bundle
+    from backend.shared.config import load_config
+    from backend.shared.schemas import PublishedRecipe
+
+    monkeypatch.setenv("USE_MOCK_LLM", "false")
+    cfg = load_config()
+    recipe = PublishedRecipe.model_validate(build_demo_bundle()["recipe"])
+
+    step_ssml, step_script = build_step_ssml_and_script(recipe.steps[0], lang="hinglish", speed=0.85)
+    assert step_ssml.startswith("<speak><prosody rate=\"85%\">")
+    assert "<break time=" in step_ssml
+    assert "Step 1:" in step_script
+
+    ov_ssml, ov_script = build_overview_ssml_and_script(recipe, lang="hinglish", speed=1.0)
+    assert "<speak><prosody rate=\"100%\">" in ov_ssml
+    assert len(recipe.ingredients) > 0
+    assert recipe.ingredients[0].name.lower() in ov_script.lower()
+
+    # Fake S3 + Polly client verifying Kajal Neural -> Aditi fallback & S3 MP3 caching
+    s3_objects: dict[str, bytes] = {}
+    polly_calls: list[dict[str, str]] = []
+
+    class FakeS3:
+        def head_object(self, Bucket: str, Key: str):
+            if Key not in s3_objects:
+                raise ClientError({"Error": {"Code": "404", "Message": "Not Found"}}, "HeadObject")
+            return {"ContentLength": len(s3_objects[Key])}
+
+        def put_object(self, Bucket: str, Key: str, Body: bytes, ContentType: str = ""):
+            assert ContentType == "audio/mpeg"
+            s3_objects[Key] = Body
+
+        def generate_presigned_url(self, ClientMethod: str, Params: dict, ExpiresIn: int = 3600):
+            return f"https://s3.local/{Params['Bucket']}/{Params['Key']}?expires={ExpiresIn}"
+
+    class FakePolly:
+        def synthesize_speech(self, **kwargs):
+            polly_calls.append({"VoiceId": kwargs["VoiceId"], "Engine": kwargs["Engine"]})
+            # Force Kajal neural error first to test automatic Aditi fallback
+            if kwargs["VoiceId"] == "Kajal":
+                raise ClientError({"Error": {"Code": "ValidationException", "Message": "Neural unavailable"}}, "SynthesizeSpeech")
+            return {"AudioStream": io.BytesIO(b"ID3_FAKE_MP3_BYTES")}
+
+    monkeypatch.setattr(
+        polly_service,
+        "make_boto_client",
+        lambda svc, _cfg: FakeS3() if svc == "s3" else FakePolly(),
+    )
+
+    first = synthesize_recipe_audio(recipe, lang="hinglish", config=cfg, scope="step", step_index=1, speed=0.85)
+    assert first["mode"] == "polly_s3"
+    assert first["cached"] is False
+    assert "Aditi" in first["voice"]
+    assert first["audio_url"].endswith(".mp3?expires=3600")
+    calls_after_first = len(polly_calls)
+    assert calls_after_first >= 2  # Kajal attempted, Aditi succeeded
+
+    second = synthesize_recipe_audio(recipe, lang="hinglish", config=cfg, scope="step", step_index=1, speed=0.85)
+    assert second["mode"] == "polly_s3"
+    assert second["cached"] is True
+    assert len(polly_calls) == calls_after_first  # Served directly from S3 cache without re-invoking Polly
+
+
+def test_step_audio_and_overview_api_endpoints(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from backend.lambdas.api_handlers import create_app
+    from backend.shared.config import load_config
+    from backend.shared.store import InMemoryRecipeStore
+
+    monkeypatch.setenv("USE_MOCK_LLM", "true")
+    client = TestClient(create_app(store=InMemoryRecipeStore(), config=load_config()))
+
+    step_res = client.get("/recipes/demo-gajar-ka-halwa/steps/1/audio?lang=hinglish&speed=0.85")
+    assert step_res.status_code == 200
+    step_json = step_res.json()
+    assert step_json["scope"] == "step_01"
+    assert "<speak><prosody rate=\"85%\">" in step_json["ssml"]
+
+    ov_res = client.post("/demo/audio", json={"lang": "hinglish", "scope": "overview", "speed": 1.0})
+    assert ov_res.status_code == 200
+    assert ov_res.json()["scope"] == "overview"
+
+    demo_bundle = client.get("/demo/recipe").json()
+    first_mid = demo_bundle["moment_analyses"][0]["moment"]["moment_id"]
+    rev_res = client.post("/demo/audio", json={"lang": "hinglish", "scope": "review", "moment_id": first_mid})
+    assert rev_res.status_code == 200
+    assert f"review_{first_mid}" in rev_res.json()["scope"]
+
+
+def test_gtts_fallback_and_whisper_asr_lambda_handler(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from backend.lambdas import local_asr, polly_service
+    from backend.lambdas.api_handlers import create_app
+    from backend.shared.config import load_config
+    from backend.shared.store import InMemoryRecipeStore
+
+    # 1) Verify gTTS fallback caches an MP3 locally and serves HTTP 200 via audio-cache endpoint
+    monkeypatch.setattr(polly_service, "LOCAL_AUDIO_CACHE_ROOT", tmp_path / "recipes")
+    monkeypatch.setattr(polly_service, "_synthesize_gtts_bytes", lambda script, use_hinglish: b"ID3_GTTS_MP3")
+    monkeypatch.setenv("USE_MOCK_LLM", "true")
+    monkeypatch.setenv("USE_GTTS_LOCAL", "true")
+
+    client = TestClient(create_app(store=InMemoryRecipeStore(), config=load_config()))
+    res = client.get("/recipes/demo-gajar-ka-halwa/steps/1/audio?lang=hinglish")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["mode"] == "gtts_local"
+    assert body["audio_url"] == "/api/recipes/demo-gajar-ka-halwa/audio-cache/step_01_hinglish_gtts.mp3"
+
+    audio_file_res = client.get("/recipes/demo-gajar-ka-halwa/audio-cache/step_01_hinglish_gtts.mp3")
+    assert audio_file_res.status_code == 200
+    assert audio_file_res.content == b"ID3_GTTS_MP3"
+
+    # 2) Verify Whisper ASR Lambda handler replaces Amazon Transcribe without boto transcribe calls
+    out = local_asr.lambda_handler(
+        {
+            "recipe_id": "rec_w1",
+            "transcript_json": {"detected_language": "bn", "results": {"transcripts": [], "items": []}},
+        }
+    )
+    assert out["recipe_id"] == "rec_w1"
+    assert out["detected_language"] == "bn"
+    assert out["mode"] == "mock"
+
+
+def test_silent_visual_pour_computes_nonzero_grams_and_hsv_ingredient(monkeypatch):
+    from backend.agents.vision_agent import CulinaryInsightAgent
+    from backend.cv.pipeline import run_cv_pipeline_on_frames
+    from backend.shared.config import load_config
+    from backend.shared.schemas import DetectedMoment
+
+    monkeypatch.setenv("USE_MOCK_LLM", "true")
+    # Build 4 frames showing red chopped tomato stream dropping into pan
+    frames = []
+    for k in range(4):
+        img = np.full((240, 320, 3), (45, 55, 70), dtype=np.uint8)
+        y_top = 40 + k * 22
+        cv2.circle(img, (160, 150), 70, (205, 205, 205), 3)
+        cv2.ellipse(img, (160, y_top + 25), (26, 36), 0, 0, 360, (25, 30, 225), -1)  # bright red tomatoes in BGR
+        ok, enc = cv2.imencode(".jpg", img)
+        assert ok
+        frames.append(enc.tobytes())
+
+    tel = run_cv_pipeline_on_frames(
+        frames_bytes=frames,
+        spoken_text="Visible ingredient addition / browning shift in pan",
+        moment_type="action",
+        ingredient_guess="pan contents",
+    )
+    assert tel.volumetric.max_grams > 0.0
+
+    moment = DetectedMoment(
+        moment_id="m_vis_pour",
+        recipe_id="rec_silent",
+        start_ms=1000,
+        end_ms=4000,
+        spoken_text="Visible ingredient addition / browning shift in pan",
+        source_language="visual",
+        ingredient_guess="pan contents",
+        type="action",
+    )
+    vision = CulinaryInsightAgent(config=load_config()).analyze_moment(
+        moment=moment,
+        family_id="fam_1",
+        frames_bytes=frames,
+        cv_telemetry=tel.to_dict(),
+    )
+    assert vision.action == "add"
+    assert vision.quantity.min > 0
+    assert vision.quantity.max >= vision.quantity.min
+    assert "tomato" in vision.ingredient.lower()
+    assert vision.hinglish_phrase and "pan mein dalo" in vision.hinglish_phrase.lower()

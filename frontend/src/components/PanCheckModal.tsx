@@ -47,33 +47,33 @@ export function PanCheckModal({ session, recipeId, step, onClose }: Props) {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-      <div className="w-full max-w-lg rounded-2xl bg-[#FFFDF8] p-6 shadow-xl ring-1 ring-[#E2CBB2]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#231915]/55 p-4 backdrop-blur-xs">
+      <div className="w-full max-w-lg rounded-2xl border border-[#E8DDD0] bg-white p-6 shadow-xl">
         <div className="flex items-start justify-between gap-3">
           <div>
-            <span className="text-xs font-semibold uppercase tracking-wide text-[#9E3B1F]">
+            <span className="text-xs font-bold uppercase tracking-wide text-[#A83B1E]">
               Live Cook-Along Pan-Check · Step {step.step_number}
             </span>
-            <h3 className="mt-1 text-lg font-bold text-[#2D211B]">{step.title}</h3>
+            <h3 className="mt-1 text-lg font-extrabold text-[#231915]">{step.title}</h3>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-[#6B5447] hover:bg-[#F3E7D7]"
+            className="rounded-lg p-1.5 text-[#6D594D] hover:bg-[#FAF6F0]"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        <div className="mt-3 rounded-xl bg-[#FBF6EE] p-3 text-xs text-[#4A382E] ring-1 ring-[#E8D7C3]">
-          <span className="font-semibold">Dadi&apos;s target cue: </span>
+        <div className="mt-3 rounded-xl border border-[#EFE6DA] bg-[#FAF6F0] p-3 text-xs text-[#6D594D]">
+          <span className="font-bold text-[#231915]">Target cue: </span>
           {step.visual_cue_description}
         </div>
 
         <div className="mt-4 flex flex-wrap gap-2">
-          <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-[#9E3B1F] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#822F17]">
+          <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-[#A83B1E] px-4 py-2 text-xs font-bold text-white hover:bg-[#8E3016]">
             <Camera className="h-4 w-4" />
-            Upload Kadhai Photo
+            Upload Pan Photo
             <input
               type="file"
               accept="image/*"
@@ -84,10 +84,10 @@ export function PanCheckModal({ session, recipeId, step, onClose }: Props) {
           <button
             type="button"
             onClick={() => void submitImage(SAMPLE_DEMO_KADHAI_B64, 'jpeg')}
-            className="inline-flex items-center gap-2 rounded-xl border border-[#D8BE9F] bg-white px-4 py-2.5 text-sm font-semibold text-[#5B4538] hover:bg-[#FBF6EE]"
+            className="inline-flex items-center gap-2 rounded-xl border border-[#E2D5C5] bg-white px-4 py-2 text-xs font-semibold text-[#231915] hover:bg-[#FAF6F0]"
           >
             <Flame className="h-4 w-4 text-amber-600" />
-            Test with Sample Kadhai Snap
+            Test Sample Pan Snap
           </button>
         </div>
 

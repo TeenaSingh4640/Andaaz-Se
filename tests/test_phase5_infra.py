@@ -40,6 +40,10 @@ def test_sam_template_has_core_resources():
     assert "RecipeGuardrail" in resources
     assert "FamilyUserPool" in resources
     assert resources["PrepareFunction"]["Properties"]["PackageType"] == "Image"
+    assert resources["TranscribeFunction"]["Properties"]["PackageType"] == "Image"
+    assert resources["TranscribeFunction"]["Properties"]["ImageConfig"]["Command"] == [
+        "backend.lambdas.local_asr.lambda_handler"
+    ]
     assert resources["ExtractFramesFunction"]["Properties"]["PackageType"] == "Image"
     assert "AndaazSeStateMachine" in resources
 

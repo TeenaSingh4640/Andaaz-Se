@@ -42,8 +42,16 @@ export interface RecipeStep {
   step_id: string
   title: string
   instruction: string
+  english_text?: string | null
+  hinglish_instruction?: string | null
+  hinglish_text?: string | null
+  original_text?: string | null
+  detected_language?: string | null
   hinglish_cue?: string | null
+  english_translation?: string | null
   visual_cue_description: string
+  heat_flame_level?: string | null
+  sound_cue?: string | null
   moment_id: string
   transcript_snippet: string
   start_ms: number
@@ -92,6 +100,7 @@ export interface PublishedRecipe {
   recipe_id: string
   title: string
   subtitle: string
+  detected_language?: string
   owner_id: string
   is_demo: boolean
   status: string
@@ -111,6 +120,10 @@ export interface VideoExtractionSummary {
   cuisine?: string
   cooking_method: string
   extraction_mode?: string
+  source_language?: string
+  detected_language?: string
+  hinglish_transcript?: string
+  original_transcript?: string
   duration_ms: number
   fps: number
   resolution: string
@@ -222,6 +235,12 @@ export interface MomentAnalysisCard {
     start_ms: number
     end_ms: number
     spoken_text: string
+    original_text?: string | null
+    hinglish_phrase?: string | null
+    hinglish_text?: string | null
+    english_text?: string | null
+    source_language?: string | null
+    detected_language?: string | null
     matched_phrase?: string | null
     ingredient_guess: string
     type: string
@@ -234,6 +253,7 @@ export interface MomentAnalysisCard {
   vision: {
     moment_id: string
     spoken_phrase: string
+    hinglish_phrase?: string | null
     english_translation?: string | null
     ingredient: string
     action: string
@@ -300,10 +320,14 @@ export interface DemoBundle {
 
 export interface PollyAudioResponse {
   recipe_id: string
-  lang: 'en' | 'hi'
-  mode: 'polly_s3' | 'browser_tts'
+  scope?: string
+  lang: string
+  mode: 'polly_s3' | 'polly_local' | 'gtts_local' | 'browser_tts'
   voice: string
   script: string
+  ssml?: string
+  cached?: boolean
+  audio_key?: string
   audio_url?: string | null
 }
 

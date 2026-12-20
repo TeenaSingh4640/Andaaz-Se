@@ -16,6 +16,7 @@ from backend.agents.tools import (
     validate_recipe_grounding_logic,
     verify_grounding,
 )
+from backend.lambdas.hinglish_normalizer import enrich_recipe_bilingual_fields
 from backend.shared.config import AppConfig, load_config
 from backend.shared.schemas import (
     AnchorWeight,
@@ -27,12 +28,15 @@ from backend.shared.schemas import (
 )
 
 RECIPE_WRITER_SYSTEM_PROMPT = (
-    "You are the RecipeWriterAgent for 'Andaaz Se — Culinary Computer Vision Analyzer'. "
-    "Generate a clear, beginner-proof recipe strictly from the verified moments provided across any dish or cuisine. "
+    "You are the Bilingual (Hinglish + English) RecipeWriterAgent for 'Andaaz Se — Culinary Computer Vision Analyzer'. "
+    "Generate a clear, beginner-proof bilingual recipe strictly from the verified moments provided across ANY dish or language "
+    "(including videos originally spoken in Kannada, Bengali, Tamil, Telugu, Marathi, Hindi, English, etc.). "
     "Rules: "
     "1) Include ONLY ingredients, quantities, cues, heat/flame notes, and actions present in verified moments—never invent quantities. "
     "2) Every ingredient must carry its numeric min-max range, unit, approx_household_equivalent, source, confidence, trust_badge, and moment_id. "
-    "3) Every step must copy the exact transcript_snippet, english_translation, start_ms, end_ms, and clip_key from its moment. "
+    "3) Every step MUST be bilingual: set instruction in clear English, hinglish_instruction in natural Romanized Hinglish "
+    "(e.g. 'Ab pan mein 30-45 g cheeni dalo aur medium aanch par milao'), hinglish_cue (Romanized Hinglish cue), "
+    "english_translation, exact transcript_snippet, start_ms, end_ms, and clip_key from its moment. "
     "4) Any camera-blind sensory cue (smell/taste/heat) MUST keep 'Ask Dadi' in ask_dadi_cue and surface any family note. "
     "5) Never include medical, dietary, or health claims. "
     "Always call verify_grounding before returning the final JSON."
@@ -124,6 +128,7 @@ class RecipeWriterAgent:
             else:
                 recipe = PublishedRecipe.model_validate_json(str(result))
 
+        enrich_recipe_bilingual_fields(recipe.steps, detected_language=recipe.detected_language)
         check = validate_recipe_grounding_logic(
             recipe.model_dump(), [vm.model_dump() for vm in verified_moments]
         )
@@ -192,10 +197,17 @@ class RecipeWriterAgent:
                     f"Gesture observed: {vm.vision.gesture_analysis.hand_or_utensil} — "
                     f"{vm.vision.gesture_analysis.fill_observation}."
                 )
+                hinglish_instruction = (
+                    f"Ab {qty_str}{equiv} {vm.vision.ingredient} pan mein dalo "
+                    f"({vm.vision.gesture_analysis.hand_or_utensil} — {vm.vision.gesture_analysis.fill_observation})."
+                )
                 step_title = f"Add {vm.vision.ingredient}"
             elif vm.vision.action == "check":
                 instruction = (
                     f"Watch the cooking pan closely: {vm.vision.visual_cue.description}."
+                )
+                hinglish_instruction = (
+                    f"Pan ko dhyan se dekho: {vm.vision.visual_cue.description}."
                 )
                 step_title = f"Look for this: {vm.vision.ingredient}"
             else:
@@ -204,9 +216,18 @@ class RecipeWriterAgent:
                     if vm.vision.time_cue_seconds and vm.vision.time_cue_seconds > 0
                     else ""
                 )
+                hinglish_dur = (
+                    f" lagbhag {int(vm.vision.time_cue_seconds)} second tak"
+                    if vm.vision.time_cue_seconds and vm.vision.time_cue_seconds > 0
+                    else ""
+                )
                 instruction = (
                     f"{vm.vision.action.title()} {vm.vision.ingredient}{duration_hint}. "
                     f"Look for this: {vm.vision.visual_cue.description}."
+                )
+                hinglish_instruction = (
+                    f"{vm.vision.ingredient} ko{hinglish_dur} achhe se {vm.vision.action} karo. "
+                    f"Dhyaan rakho: {vm.vision.visual_cue.description}."
                 )
                 step_title = f"{vm.vision.action.title()} {vm.vision.ingredient}"
 
@@ -216,7 +237,12 @@ class RecipeWriterAgent:
                     step_id=f"step_{idx:02d}",
                     title=step_title,
                     instruction=instruction,
-                    hinglish_cue=vm.moment.spoken_text,
+                    english_text=instruction,
+                    hinglish_instruction=hinglish_instruction,
+                    hinglish_text=hinglish_instruction,
+                    original_text=vm.moment.original_text or vm.moment.spoken_text,
+                    detected_language=vm.moment.detected_language or "Hinglish",
+                    hinglish_cue=vm.vision.hinglish_phrase or vm.moment.hinglish_phrase or vm.moment.spoken_text,
                     english_translation=vm.vision.english_translation or vm.moment.english_translation,
                     visual_cue_description=vm.vision.visual_cue.description,
                     heat_flame_level=vm.vision.heat_flame_level or vm.moment.heat_flame_level,
@@ -238,10 +264,15 @@ class RecipeWriterAgent:
                 )
             )
 
+        det_lang = next(
+            (vm.moment.detected_language for vm in ordered if vm.moment.detected_language),
+            "Hinglish",
+        )
         return PublishedRecipe(
             recipe_id=recipe_id,
             title=title,
             subtitle=subtitle,
+            detected_language=det_lang,
             owner_id=owner_id,
             is_demo=is_demo,
             status="PUBLISHED",

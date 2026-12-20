@@ -14,6 +14,7 @@ from backend.agents.vision_agent import CulinaryInsightAgent
 from backend.cv.object_detector import detect_culinary_objects
 from backend.cv.pipeline import run_cv_pipeline_on_frames
 from backend.lambdas.confidence_gate import evaluate_moment_gate
+from backend.lambdas.hinglish_normalizer import normalize_detected_moments
 from backend.lambdas.local_asr import transcribe_audio_local
 from backend.lambdas.media_processor import (
     MAX_VIDEO_DURATION_MS,
@@ -147,9 +148,9 @@ def scan_full_video_timeline(
                 {
                     "start_ms": t_start,
                     "end_ms": t_end,
-                    "moment_type": "visual_cue",
+                    "moment_type": "action",
                     "ingredient_guess": "pan contents",
-                    "summary": f"Visual colour/texture shift observed (LAB ΔE={delta_e:.1f})",
+                    "summary": "Visible ingredient addition / browning shift in pan",
                 }
             )
         elif motion_mag >= 6.0:
@@ -159,7 +160,7 @@ def scan_full_video_timeline(
                     "end_ms": t_end,
                     "moment_type": "action",
                     "ingredient_guess": "active addition / stirring",
-                    "summary": f"Active visual motion in pan (delta={motion_mag:.1f})",
+                    "summary": "Pouring / stirring motion observed in pan",
                 }
             )
 
@@ -293,6 +294,11 @@ def run_local_pipeline_until_gate(
             visual_timeline_events=visual_events,
             duration_ms=dur,
         )
+        moments = normalize_detected_moments(
+            moments,
+            language_hint=asr_json.get("detected_language"),
+            config=cfg,
+        )
 
         summary = build_extraction_summary(
             recipe_id,
@@ -392,6 +398,14 @@ def run_local_pipeline_until_gate(
                 cv_telemetry=cv_dict,
                 annotated_frame_bytes=cv_tel.segmentation.annotated_jpeg_bytes,
             )
+            if m.source_language == "visual" or m.matched_phrase == "silent_visual_event":
+                m.ingredient_guess = vision.ingredient
+                if vision.hinglish_phrase:
+                    m.hinglish_phrase = vision.hinglish_phrase
+                    m.hinglish_text = vision.hinglish_phrase
+                if vision.english_translation:
+                    m.english_translation = vision.english_translation
+                    m.english_text = vision.english_translation
             gate = evaluate_moment_gate(m, vision, cv_telemetry=cv_dict)
             calibrated = resolve_calibrated_quantity(
                 vision=vision,
@@ -496,6 +510,7 @@ def resume_local_pipeline_publish(
     summary_dict = recipe_meta.get("extraction_summary") or {}
     dish_title = summary_dict.get("dish_name") or recipe_meta.get("title") or "Uploaded Cooking Recipe"
     cooking_method = summary_dict.get("cooking_method") or "Andaaz Se — Culinary Computer Vision Recipe"
+    det_lang = summary_dict.get("detected_language") or summary_dict.get("source_language") or "Hinglish"
 
     writer = RecipeWriterAgent(config=cfg)
     published = writer.write_recipe(
@@ -508,6 +523,8 @@ def resume_local_pipeline_publish(
         anchor_weights=anchor_models,
         is_demo=bool(recipe_meta.get("is_demo", False)),
     )
+    if published.detected_language == "Hinglish" and det_lang not in {"", "auto"}:
+        published.detected_language = str(det_lang)
     _set_stage(store, recipe_id, active_stages, "PUBLISH", "done", f"Published {dish_title}")
     store.update_recipe(
         recipe_id,

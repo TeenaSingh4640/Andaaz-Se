@@ -7,6 +7,12 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from backend.shared.hinglish_converter import (
+    LANGUAGE_DISPLAY_NAMES,
+    detect_script_language,
+    normalize_token_to_hinglish,
+)
+
 _WHISPER_LOCK = threading.Lock()
 _WHISPER_MODEL: Any | None = None
 _WHISPER_LOADED_SIZE: str = ""
@@ -76,7 +82,10 @@ DEVANAGARI_TO_HINGLISH: dict[str, str] = {
 
 
 def normalize_hinglish_token(token: str) -> str:
-    """Transliterate common Devanagari culinary words cleanly into Romanized Hinglish."""
+    """Transliterate any Indic script (Kannada, Bengali, Hindi, Tamil, Telugu, etc.) to Romanized Hinglish."""
+    hinglish_tok, _ = normalize_token_to_hinglish(token)
+    if hinglish_tok != token.strip(".,!?;:\"'।"):
+        return hinglish_tok
     cleaned = token.strip(".,!?;:\"'।")
     if not cleaned:
         return ""
@@ -153,6 +162,7 @@ def transcribe_audio_local(
         with _WHISPER_LOCK:
             segments, info = model.transcribe(
                 str(audio_wav_path),
+                language=None,
                 word_timestamps=True,
                 vad_filter=True,
                 beam_size=active_beam,
@@ -160,12 +170,26 @@ def transcribe_audio_local(
                 condition_on_previous_text=True,
                 task="transcribe",
             )
+            seg_list = list(segments)
+            if not any(getattr(s, "words", None) for s in seg_list):
+                segments_retry, info_retry = model.transcribe(
+                    str(audio_wav_path),
+                    language=None,
+                    word_timestamps=True,
+                    vad_filter=False,
+                    beam_size=active_beam,
+                    initial_prompt=initial_prompt,
+                    condition_on_previous_text=True,
+                    task="transcribe",
+                )
+                seg_list = list(segments_retry)
+                info = info_retry
             items: list[dict[str, Any]] = []
             words_text: list[str] = []
             raw_text_parts: list[str] = []
-            for seg in segments:
+            for seg in seg_list:
                 for w in getattr(seg, "words", None) or []:
-                    raw_token = (w.word or "").strip().strip(".,!?;:\"'।")
+                    raw_token = (w.word or "").strip().strip(".,!?;:\"'।۔،؟")
                     if not raw_token:
                         continue
                     clean = normalize_hinglish_token(raw_token)
@@ -183,22 +207,77 @@ def transcribe_audio_local(
                                     "confidence": f"{float(getattr(w, 'probability', 0.85)):.2f}",
                                     "content": clean,
                                     "raw_content": raw_token,
+                                    "original_text": raw_token,
                                 }
                             ],
                         }
                     )
             if not items:
                 return None
+            raw_full = " ".join(raw_text_parts)
+            lang_code = str(getattr(info, "language", "") or detect_script_language(raw_full) or "hi").lower()
             return {
-                "jobName": f"local-whisper-{active_size}-{getattr(info, 'language', 'multi')}",
+                "jobName": f"local-whisper-{active_size}-{lang_code}",
                 "whisper_model": active_size,
-                "detected_language": getattr(info, "language", "hi"),
+                "detected_language": lang_code,
+                "detected_language_name": LANGUAGE_DISPLAY_NAMES.get(lang_code, lang_code.title()),
+                "language_probability": float(getattr(info, "language_probability", 0.0) or 0.0),
                 "prompt_conditioned": True,
                 "results": {
-                    "transcripts": [{"transcript": " ".join(words_text)}],
-                    "raw_transcript": " ".join(raw_text_parts),
+                    "language_code": f"{lang_code}-IN" if len(lang_code) == 2 else lang_code,
+                    "transcripts": [{"transcript": " ".join(words_text), "raw_transcript": raw_full}],
+                    "raw_transcript": raw_full,
                     "items": items,
                 },
             }
     except Exception:
         return None
+
+
+def lambda_handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
+    """AWS Step Functions Whisper ASR handler (replaces Amazon Transcribe cleanly)."""
+    import json
+    import tempfile
+
+    from backend.shared.aws_clients import make_boto_client
+    from backend.shared.config import load_config
+
+    cfg = load_config()
+    recipe_id = event["recipe_id"]
+    audio_key = event.get("audio_key", f"recipes/{recipe_id}/audio.wav")
+    output_key = f"recipes/{recipe_id}/transcript.json"
+
+    if cfg.use_mock_llm and "transcript_json" in event:
+        return {
+            "recipe_id": recipe_id,
+            "transcript_key": output_key,
+            "transcript_json": event["transcript_json"],
+            "detected_language": str(event["transcript_json"].get("detected_language", "multi")),
+            "mode": "mock",
+        }
+
+    s3 = make_boto_client("s3", cfg)
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=True) as tmp:
+        s3.download_file(cfg.s3_bucket, audio_key, tmp.name)
+        transcript = transcribe_audio_local(
+            Path(tmp.name),
+            model_size=cfg.whisper_model_size,
+            beam_size=cfg.whisper_beam_size,
+        ) or {
+            "jobName": "no-speech-detected",
+            "detected_language": "auto",
+            "results": {"transcripts": [{"transcript": ""}], "items": []},
+        }
+
+    s3.put_object(
+        Bucket=cfg.s3_bucket,
+        Key=output_key,
+        Body=json.dumps(transcript, ensure_ascii=False).encode("utf-8"),
+        ContentType="application/json",
+    )
+    return {
+        "recipe_id": recipe_id,
+        "transcript_key": output_key,
+        "detected_language": str(transcript.get("detected_language", "auto")),
+        "mode": f"faster_whisper_{transcript.get('whisper_model', cfg.whisper_model_size)}",
+    }

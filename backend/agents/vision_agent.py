@@ -18,6 +18,7 @@ from backend.agents.tools import (
 )
 from backend.cv.pan_analyzer import analyze_pan_frames
 from backend.shared.config import AppConfig, load_config
+from backend.shared.hinglish_converter import convert_text_to_bilingual
 from backend.shared.schemas import (
     DetectedMoment,
     GestureAnalysis,
@@ -29,34 +30,36 @@ from backend.shared.schemas import (
 )
 
 OPEN_ENDED_EXTRACTION_PROMPT = (
-    "You are a Principal Multimodal Culinary Analyst inspecting full-timeline video frames and an ASR "
-    "transcript from ANY cooking video worldwide (any cuisine, any language, any dish). "
-    "Infer the exact dish_name, cuisine, concise cooking_method, complete ingredients list, "
-    "visible cookware/utensils, sequential cooking_stages, and EVERY event across the full timeline—"
-    "including silent visual additions/stirring where nothing is spoken aloud, explicit measurements, "
-    "vague gestures/quantifiers in any language or dialect, heat/flame changes, durations, visual state "
-    "transitions, and camera-blind smell/taste cues. Translate any non-English or code-switched cue cleanly "
-    "into english_translation. Never assume or invent dishes not supported by video frames or speech. "
+    "You are a Bilingual (Hinglish + English) Principal Multimodal Culinary Analyst inspecting full-timeline "
+    "video frames and an ASR transcript from ANY cooking video worldwide (Kannada, Bengali, Hindi, Tamil, "
+    "Telugu, Marathi, Gujarati, Punjabi, English, or any language/script). "
+    "Detect source_language automatically. Infer the exact dish_name (and hinglish_title), cuisine, concise "
+    "cooking_method, complete ingredients list, visible cookware/utensils, sequential cooking_stages, and "
+    "EVERY event across the full timeline—including silent visual additions/stirring where nothing is spoken, "
+    "explicit measurements, vague gestures/quantifiers, heat/flame changes, durations, visual state transitions, "
+    "and camera-blind smell/taste cues. "
+    "BILINGUAL REQUIREMENT: Regardless of the video's original spoken language or script, ALWAYS output "
+    "hinglish_translation (natural Romanized conversational Hinglish, e.g. 'Ab pan mein 1 chamach tel aur thoda namak dalo') "
+    "AND english_translation for every moment. Never assume or invent dishes not supported by frames or speech. "
     "Return ONLY valid JSON."
 )
 
 VISION_SYSTEM_PROMPT = (
-    "You are the CulinaryInsightAgent analysing ordered keyframes + Computer Vision telemetry "
-    "from a home cooking video of ANY dish in any language or cuisine. "
-    "You receive: (a) spoken words around this timestamp (or a silent visual event label), "
+    "You are a Bilingual (Hinglish + English) CulinaryInsightAgent analysing ordered keyframes + Computer Vision telemetry "
+    "from a home cooking video in ANY language (Kannada, Bengali, Tamil, Telugu, Hindi, Marathi, English, etc.). "
+    "You receive: (a) spoken words around this timestamp (or silent visual event label) with any Hinglish/English hint, "
     "(b) CV-annotated visual proof image + up to 6 chronological keyframes, "
     "(c) CV scale calibration (px_per_cm), detected utensils, temporal pour physics, "
     "open-ended bulk density bounds, and audio-visual sizzle/steam telemetry, "
-    "(d) optional reference object and pre-cook anchor weights, and (e) optional saved household units. "
+    "(d) optional reference object, anchor weights, and saved household units. "
     "Return ONLY valid JSON matching the schema. "
-    "Rules: visually read the frames directly to verify ingredient identity, utensil/hand action, heat/flame level, "
-    "and food state; always provide english_translation of spoken_phrase; "
-    "NEVER rely blindly on speech—if the frames show a different ingredient, extra scoops, or a heavy pour while "
-    "speech implies a small amount, set conflicts_with_speech=true and explain why in speech_mismatch_reason; "
-    "NEVER invent a single exact number—always output a numeric [min, max] range; "
-    "if visual evidence is occluded, blurry, density is uncertain, or the cue is camera-blind (smell/taste/heat feel), "
-    "lower confidence to 'low' and set needs_human=true with a clear question_for_human. "
-    "Never give medical or health advice."
+    "Rules: make your output bilingual—ALWAYS provide hinglish_phrase (natural Romanized Hinglish translation/transliteration "
+    "converting Kannada/Bengali/Tamil/Hindi/other speech into crisp Romanized Hinglish) AND english_translation; "
+    "visually read the frames directly to verify ingredient identity, utensil/hand action, heat/flame level, and food state; "
+    "if frames show a different ingredient, extra scoops, or heavy pour contradicting speech, set conflicts_with_speech=true "
+    "and explain why in speech_mismatch_reason; NEVER invent a single exact number—always output [min, max]; "
+    "if visual evidence is occluded, blurry, density is uncertain, or smell/taste cue is camera-blind, set confidence='low' "
+    "and needs_human=true with a bilingual Hinglish/English question_for_human. Never give medical or health advice."
 )
 
 PAN_CHECK_SYSTEM_PROMPT = (
@@ -192,8 +195,14 @@ class CulinaryInsightAgent:
                 cv_telemetry=cv_telemetry,
                 mock_override=mock_override,
             )
+            if not out.hinglish_phrase:
+                bilingual = convert_text_to_bilingual(moment.spoken_text, source_lang=moment.source_language)
+                out.hinglish_phrase = moment.hinglish_phrase or bilingual["hinglish"] or moment.spoken_text
             if not out.english_translation:
-                out.english_translation = moment.english_translation or moment.spoken_text
+                bilingual = convert_text_to_bilingual(moment.spoken_text, source_lang=moment.source_language)
+                out.english_translation = (
+                    moment.english_translation or bilingual["english_hint"] or moment.spoken_text
+                )
             if not out.heat_flame_level and moment.heat_flame_level:
                 out.heat_flame_level = moment.heat_flame_level
             return out
@@ -203,7 +212,9 @@ class CulinaryInsightAgent:
             "moment_id": moment.moment_id,
             "recipe_id": moment.recipe_id,
             "family_id": family_id,
+            "source_language": moment.source_language,
             "spoken_phrase": moment.spoken_text,
+            "hinglish_phrase_hint": moment.hinglish_phrase,
             "english_translation_hint": moment.english_translation,
             "ingredient_guess": moment.ingredient_guess,
             "heat_flame_hint": moment.heat_flame_level,
@@ -273,6 +284,46 @@ class CulinaryInsightAgent:
         if result.structured_output is not None:
             return PanCheckResult.model_validate(result.structured_output)
         return PanCheckResult.model_validate_json(str(result))
+
+    @staticmethod
+    def _infer_visual_ingredient_from_roi(
+        frames_bytes: list[bytes],
+        best_idx: int,
+        roi_bbox: list[int] | tuple[int, ...] | None,
+    ) -> str:
+        """Infer an honest visual ingredient descriptor from median HSV hue inside the segmented ROI."""
+        if not frames_bytes:
+            return "cooking ingredient (visual pour)"
+        raw = frames_bytes[min(max(best_idx, 0), len(frames_bytes) - 1)]
+        arr = np.frombuffer(raw, dtype=np.uint8)
+        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if img is None:
+            return "cooking ingredient (visual pour)"
+        h_img, w_img = img.shape[:2]
+        if roi_bbox and len(roi_bbox) == 4:
+            x1, y1, x2, y2 = [int(v) for v in roi_bbox]
+            x1, y1 = max(0, x1), max(0, y1)
+            x2, y2 = min(w_img, max(x1 + 8, x2)), min(h_img, max(y1 + 8, y2))
+            crop = img[y1:y2, x1:x2]
+        else:
+            crop = img[h_img // 4 : (3 * h_img) // 4, w_img // 4 : (3 * w_img) // 4]
+        if crop.size == 0:
+            return "cooking ingredient (visual pour)"
+        hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+        h_med = float(np.median(hsv[..., 0]))
+        s_med = float(np.median(hsv[..., 1]))
+        v_med = float(np.median(hsv[..., 2]))
+        if s_med > 55 and (h_med <= 14 or h_med >= 165):
+            return "chopped tomatoes / red vegetable"
+        if s_med > 45 and 35 <= h_med <= 85:
+            return "fresh herbs / green vegetables"
+        if s_med > 55 and 15 <= h_med <= 34:
+            return "ghee / cooking oil / golden spice"
+        if v_med > 135 and s_med <= 55:
+            return "chopped onions / creamy base"
+        if v_med < 105:
+            return "spices / browned masala"
+        return "mixed cooking ingredient"
 
     @staticmethod
     def _mock_analyze_moment(
@@ -347,7 +398,8 @@ class CulinaryInsightAgent:
             )
 
         # Visual state cues ("jab tak rang badal jaye", "golden brown", "ghee alag ho jaye")
-        if moment.type == "visual_cue":
+        # Only bypass quantification when CV did not detect an active pour/hand addition
+        if moment.type == "visual_cue" and float(vol.get("max_grams", 0) or 0) <= 0.0:
             pan_desc = pan.get("pan_summary") or "Visible browning/caramelization and moisture reduction across frames"
             return VisionMomentAnalysis(
                 moment_id=moment.moment_id,
@@ -685,10 +737,71 @@ class CulinaryInsightAgent:
                     )
 
         conflict, mismatch_reason = CulinaryInsightAgent._detect_speech_vs_vision_conflict(moment, vol, temporal, pan)
+        generic_names = {"pan contents", "active addition / stirring", "pan mixture", "active pan contents", "cooking ingredient"}
+        resolved_ing = moment.ingredient_guess
+        if resolved_ing.strip().lower() in generic_names:
+            resolved_ing = CulinaryInsightAgent._infer_visual_ingredient_from_roi(
+                frames_bytes, best_idx, seg.get("roi_bbox")
+            )
+
+        q_min_cv = float(vol.get("min_grams") or 0.0)
+        q_max_cv = float(vol.get("max_grams") or 0.0)
+        if q_max_cv > 0.0:
+            equiv = str(vol.get("household_equivalent") or "2 to 4 tbsp")
+            basis = "hand_biometric" if hand.get("detected") else (
+                "utensil_anchor" if scale.get("basis") == "utensil_anchor" else "gesture"
+            )
+            action_desc = str(temporal.get("action_type") or vol.get("gesture_proxy") or "pour").replace("_", " ")
+            return VisionMomentAnalysis(
+                moment_id=moment.moment_id,
+                spoken_phrase=moment.spoken_text,
+                hinglish_phrase=f"Andaza {q_min_cv:g}–{q_max_cv:g} g {resolved_ing} pan mein dalo",
+                english_translation=f"Add ~{q_min_cv:g}–{q_max_cv:g} g {resolved_ing} ({equiv}, measured from video)",
+                ingredient=resolved_ing,
+                action="add",
+                gesture_analysis=GestureAnalysis(
+                    hand_or_utensil=f"{action_desc} tracked beside {detected_labels or ref_name}",
+                    fill_observation=(
+                        f"segmented pour area {vol.get('area_cm2', 0)} cm² ({vol.get('gesture_proxy', 'pour')})"
+                        + (f" · tilt {temporal.get('container_tilt_deg', 0)}°" if temporal.get("container_tilt_deg") else "")
+                    ),
+                    reference_comparison=f"calibrated via {scale.get('reference_label', ref_name)} ({scale.get('px_per_cm', 'n/a')} px/cm)",
+                ),
+                quantity=VisionQuantity(
+                    min=q_min_cv,
+                    max=q_max_cv,
+                    unit="g",
+                    approx_household_equivalent=equiv,
+                    basis=basis,  # type: ignore[arg-type]
+                ),
+                visual_cue=VisualCue(
+                    description=f"Adding ~{q_min_cv:g}–{q_max_cv:g} g {resolved_ing} into pan",
+                    best_frame_index=best_idx,
+                ),
+                sound_cue=audio_sound_cue,
+                time_cue_seconds=float(temporal.get("pour_duration_s") or 3.0),
+                camera_blind_cue=None,
+                confidence="medium",
+                evidence=[
+                    f"CV scale: {scale.get('px_per_cm', 'n/a')} px/cm ({scale.get('basis', 'hand_biometric')})",
+                    str(vol.get("math_summary") or "Volumetric range computed from segmented pour ROI"),
+                ]
+                + ([str(temporal.get("motion_summary"))] if temporal.get("motion_summary") else [])
+                + ([mismatch_reason] if mismatch_reason else []),
+                conflicts_with_speech=conflict,
+                speech_mismatch_reason=mismatch_reason,
+                needs_human=conflict,
+                question_for_human=mismatch_reason if conflict else None,
+                cv_uncertainty_score=cv_unc,
+                cv_telemetry=cv_telemetry,
+            )
+
         return VisionMomentAnalysis(
             moment_id=moment.moment_id,
             spoken_phrase=moment.spoken_text,
-            ingredient=moment.ingredient_guess,
+            hinglish_phrase=f"Pan mein {resolved_ing} ko achhe se milao aur pakao",
+            english_translation=pan.get("pan_summary") or f"Stir and cook {resolved_ing} in pan",
+            ingredient=resolved_ing,
             action="stir" if moment.type == "action" else "wait",
             gesture_analysis=GestureAnalysis(
                 hand_or_utensil=f"flat steel spatula stirring ({detected_labels or 'pan'})",
@@ -703,7 +816,7 @@ class CulinaryInsightAgent:
                 basis="relative",
             ),
             visual_cue=VisualCue(
-                description=f"Stirring/simmering {moment.ingredient_guess} evenly in wide kadhai",
+                description=f"Stirring/simmering {resolved_ing} evenly in wide kadhai",
                 best_frame_index=best_idx,
             ),
             sound_cue=audio_sound_cue,

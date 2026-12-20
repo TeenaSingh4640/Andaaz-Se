@@ -189,19 +189,39 @@ def classify_gesture_proxy(
     moment_type: str,
     density_entry: dict[str, Any],
     temporal_action: TemporalActionMetrics | None = None,
+    hand_obs: HandObservation | None = None,
+    seg: SegmentationResult | None = None,
 ) -> str:
     lower = spoken_text.lower()
-    if moment_type == "visual_cue":
-        return "pan_state"
     if "mutthi" in lower or "handful" in lower or "scoop" in lower:
         return "cupped_handful"
     if "chutki" in lower or "pinch" in lower:
         return "pinch"
+
+    is_active_pour = temporal_action is not None and temporal_action.action_type in {
+        "heavy_pour",
+        "thin_drizzle",
+    }
+    has_hand_cluster = bool(
+        hand_obs is not None
+        and hand_obs.detected
+        and seg is not None
+        and seg.ingredient_area_px >= 220.0
+    )
+
     if temporal_action is not None:
-        if temporal_action.action_type in {"heavy_pour", "thin_drizzle"}:
-            return "liquid_pour"
+        if is_active_pour:
+            return "liquid_pour" if density_entry.get("state") == "liquid" else "bowl_pour"
         if temporal_action.action_type == "pinch_sprinkle":
             return "pinch"
+
+    if has_hand_cluster and (
+        moment_type in {"visual_cue", "action"} or "visual" in lower or "[visual" in lower
+    ):
+        return "bowl_pour" if seg and seg.ingredient_area_px >= 1400.0 else "cupped_handful"
+
+    if moment_type == "visual_cue":
+        return "pan_state"
     if density_entry.get("state") == "liquid":
         return "liquid_pour"
     return "spoon_mound"
@@ -224,7 +244,14 @@ def estimate_volume_and_mass(
     rho_max = float(density_entry["density_max"])
     density_source = str(density_entry.get("density_source", "cache_lookup"))
     density_penalty = float(density_entry.get("density_uncertainty_penalty", 0.0))
-    proxy = classify_gesture_proxy(spoken_text, moment_type, density_entry, temporal_action=temporal_action)
+    proxy = classify_gesture_proxy(
+        spoken_text,
+        moment_type,
+        density_entry,
+        temporal_action=temporal_action,
+        hand_obs=hand_obs,
+        seg=seg,
+    )
 
     area_cm2 = round(seg.ingredient_area_px / max(scale.px_per_cm ** 2, 1.0), 2)
     radius_cm = round(math.sqrt(max(area_cm2, 0.01) / math.pi), 2)
@@ -268,6 +295,22 @@ def estimate_volume_and_mass(
         v_max = round(1.0 * factor, 2)
         math_str = (
             f"Pinch aperture d={aperture_cm:.2f}cm → calibrated pinch volume [{v_min},{v_max}] ml"
+        )
+    elif proxy == "bowl_pour":
+        # Solid chopped/granulated ingredient poured from bowl/hand into pan
+        dt_s = (
+            max(0.8, temporal_action.pour_duration_s)
+            if temporal_action is not None and temporal_action.active_pour_frames > 0
+            else 1.6
+        )
+        r_eff = min(max(radius_cm, 1.8), 4.6)
+        h_min = round(min(2.6, 1.1 + dt_s * 0.45), 2)
+        h_max = round(min(4.2, 1.8 + dt_s * 0.75), 2)
+        v_min = round((2.0 / 3.0) * math.pi * (r_eff ** 2) * h_min, 2)
+        v_max = round((2.0 / 3.0) * math.pi * (r_eff ** 2) * h_max, 2)
+        math_str = (
+            f"Bowl/hand pour (A={area_cm2:.1f}cm², Δt={dt_s:.1f}s): "
+            f"V=(2/3)πr²h → [{v_min:.1f},{v_max:.1f}] cm³"
         )
     elif proxy == "liquid_pour":
         # Temporal pour physics: directional flow duration dt + stream cross-section + tilt angle

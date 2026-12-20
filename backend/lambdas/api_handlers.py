@@ -27,7 +27,11 @@ from backend.lambdas.local_runner import (
     resume_local_pipeline_publish,
     run_local_pipeline_until_gate,
 )
-from backend.lambdas.polly_service import synthesize_recipe_audio
+from backend.lambdas.polly_service import (
+    build_review_prompt_ssml_and_script,
+    synthesize_audio_payload,
+    synthesize_recipe_audio,
+)
 from backend.shared.authz import (
     AuthPrincipal,
     CedarAuthorizer,
@@ -82,7 +86,8 @@ def extract_principal_from_headers(
     allow_local_dev = not os.getenv("AWS_LAMBDA_FUNCTION_NAME") and os.getenv(
         "ALLOW_LOCAL_DEMO_HEADER", "true"
     ).lower() == "true"
-    if (cfg.use_mock_llm or allow_local_dev) and lowered.get("x-demo-user-id"):
+    allow_demo_hdr = os.getenv("ALLOW_DEMO_SESSION_HEADER", "false").lower() == "true"
+    if (cfg.use_mock_llm or allow_local_dev or allow_demo_hdr) and lowered.get("x-demo-user-id"):
         return family_principal(lowered["x-demo-user-id"])
     return guest_principal()
 
@@ -114,7 +119,11 @@ class PanCheckBody(BaseModel):
 
 
 class AudioRequestBody(BaseModel):
-    lang: str = "en"
+    lang: str = "hinglish"
+    scope: str = "full"  # full | overview | step | review
+    step_index: int | None = None
+    moment_id: str | None = None
+    speed: float = 1.0
 
 
 class DadiUnitBody(BaseModel):
@@ -183,7 +192,11 @@ class AndaazSeService:
         )
         upload_url = f"/api/local-upload/{recipe_id}/{safe_name}"
         try:
-            if not self.cfg.use_mock_llm or self.cfg.localstack_endpoint:
+            if (
+                not self.cfg.use_mock_llm
+                or self.cfg.localstack_endpoint
+                or os.getenv("USE_S3_PRESIGN", "false").lower() == "true"
+            ):
                 s3 = make_boto_client("s3", self.cfg)
                 upload_url = s3.generate_presigned_url(
                     "put_object",
@@ -340,7 +353,11 @@ class AndaazSeService:
                 if inner.get("annotated_frame_key"):
                     moment_keys.append(str(inner["annotated_frame_key"]))
 
-            if not self.cfg.use_mock_llm or self.cfg.localstack_endpoint:
+            if (
+                not self.cfg.use_mock_llm
+                or self.cfg.localstack_endpoint
+                or os.getenv("USE_S3_PRESIGN", "false").lower() == "true"
+            ):
                 s3 = make_boto_client("s3", self.cfg)
                 for key in moment_keys:
                     signed_urls[key] = s3.generate_presigned_url(
@@ -530,9 +547,63 @@ class AndaazSeService:
         self,
         principal: AuthPrincipal,
         recipe_id: str,
-        lang: str,
+        lang: str = "hinglish",
+        scope: str = "full",
+        step_index: int | None = None,
+        moment_id: str | None = None,
+        speed: float = 1.0,
     ) -> dict[str, Any]:
-        if recipe_id == DEMO_RECIPE_ID:
+        is_demo_req = recipe_id in {DEMO_RECIPE_ID, "demo_gajar_halwa"}
+        canon_id = DEMO_RECIPE_ID if is_demo_req else recipe_id
+        if scope == "review" and moment_id:
+            bundle = build_demo_bundle() if is_demo_req else None
+            if is_demo_req:
+                _enforce(
+                    principal,
+                    "ReadDemoRecipe",
+                    "Recipe",
+                    DEMO_RECIPE_ID,
+                    {"is_demo": True, "is_published": True, "owner_id": DEMO_OWNER_ID},
+                )
+                moments = bundle["moment_analyses"] if bundle else []
+                hit = next((m for m in moments if m["moment"]["moment_id"] == moment_id), None)
+                if not hit:
+                    raise KeyError(f"Moment {moment_id} not found")
+                q = hit["vision"].get("question_for_human") or hit["gate"].get("question_for_human") or hit["moment"]["spoken_text"]
+                h_phrase = hit["vision"].get("hinglish_phrase") or hit["moment"].get("hinglish_phrase")
+            else:
+                rec = self.store.get_recipe(recipe_id)
+                if not rec:
+                    raise KeyError(f"Recipe {recipe_id} not found")
+                _enforce(
+                    principal,
+                    "ReadPrivateRecipe",
+                    "Recipe",
+                    recipe_id,
+                    {
+                        "is_demo": bool(rec.get("is_demo", False)),
+                        "is_published": bool(rec.get("is_published", False)),
+                        "owner_id": rec["owner_id"],
+                    },
+                )
+                row = self.store.get_moment(recipe_id, moment_id)
+                if not row:
+                    raise KeyError(f"Moment {moment_id} not found")
+                q = row.get("vision", {}).get("question_for_human") or row.get("gate", {}).get("question_for_human") or row.get("moment", {}).get("spoken_text", "")
+                h_phrase = row.get("vision", {}).get("hinglish_phrase") or row.get("moment", {}).get("hinglish_phrase")
+            ssml, script = build_review_prompt_ssml_and_script(
+                question_text=q, hinglish_phrase=h_phrase, lang=lang, speed=speed
+            )
+            return synthesize_audio_payload(
+                recipe_id=recipe_id,
+                scope_slug=f"review_{moment_id}",
+                ssml=ssml,
+                script=script,
+                lang=lang,
+                config=self.cfg,
+            )
+
+        if is_demo_req:
             _enforce(
                 principal,
                 "ReadDemoRecipe",
@@ -541,6 +612,7 @@ class AndaazSeService:
                 {"is_demo": True, "is_published": True, "owner_id": DEMO_OWNER_ID},
             )
             recipe = PublishedRecipe.model_validate(build_demo_bundle()["recipe"])
+            recipe.recipe_id = canon_id
         else:
             rec = self.store.get_recipe(recipe_id)
             if not rec:
@@ -561,7 +633,14 @@ class AndaazSeService:
                 raise KeyError(f"Recipe {recipe_id} is not published yet")
             recipe = PublishedRecipe.model_validate(pub)
 
-        return synthesize_recipe_audio(recipe=recipe, lang=lang, config=self.cfg)
+        return synthesize_recipe_audio(
+            recipe=recipe,
+            lang=lang,
+            config=self.cfg,
+            scope=scope,
+            step_index=step_index,
+            speed=speed,
+        )
 
     def resolve_private_media_path(
         self,
@@ -677,10 +756,32 @@ def create_app(store: RecipeStore | None = None, config: AppConfig | None = None
         media_type = "video/mp4" if target.suffix == ".mp4" else "image/jpeg"
         return FileResponse(path=target, media_type=media_type)
 
+    @app.get("/recipes/{recipe_id}/audio-cache/{filename}")
+    def get_cached_audio_file(recipe_id: str, filename: str) -> FileResponse:
+        from backend.lambdas import polly_service as _ps
+
+        safe_name = Path(filename).name
+        base = (_ps.LOCAL_AUDIO_CACHE_ROOT / recipe_id / "audio").resolve()
+        target = (base / safe_name).resolve()
+        if not str(target).startswith(str(base)) or not target.exists():
+            raise HTTPException(status_code=404, detail="Audio clip not found")
+        return FileResponse(path=target, media_type="audio/mpeg")
+
     @app.post("/demo/audio")
     def get_demo_audio(body: AudioRequestBody, request: Request) -> dict[str, Any]:
         principal = extract_principal_from_headers(dict(request.headers))
-        return svc.get_recipe_audio(principal, DEMO_RECIPE_ID, body.lang)
+        try:
+            return svc.get_recipe_audio(
+                principal,
+                DEMO_RECIPE_ID,
+                lang=body.lang,
+                scope=body.scope,
+                step_index=body.step_index,
+                moment_id=body.moment_id,
+                speed=body.speed,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.post("/recipes/upload-url")
     def presign_upload(body: CreateUploadRequest, request: Request) -> dict[str, Any]:
@@ -826,7 +927,38 @@ def create_app(store: RecipeStore | None = None, config: AppConfig | None = None
     def recipe_audio(recipe_id: str, body: AudioRequestBody, request: Request) -> dict[str, Any]:
         principal = extract_principal_from_headers(dict(request.headers))
         try:
-            return svc.get_recipe_audio(principal, recipe_id, body.lang)
+            return svc.get_recipe_audio(
+                principal,
+                recipe_id,
+                lang=body.lang,
+                scope=body.scope,
+                step_index=body.step_index,
+                moment_id=body.moment_id,
+                speed=body.speed,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/recipes/{recipe_id}/steps/{step_index}/audio")
+    def recipe_step_audio(
+        recipe_id: str,
+        step_index: int,
+        request: Request,
+        lang: str = "hinglish",
+        speed: float = 1.0,
+    ) -> dict[str, Any]:
+        principal = extract_principal_from_headers(dict(request.headers))
+        try:
+            return svc.get_recipe_audio(
+                principal,
+                recipe_id,
+                lang=lang,
+                scope="step",
+                step_index=step_index,
+                speed=speed,
+            )
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except KeyError as exc:
@@ -862,7 +994,7 @@ def _apigw_response(status_code: int, body: Any) -> dict[str, Any]:
         "headers": {
             "Content-Type": "application/json",
             "Access-Control-Allow-Origin": "*",
-            "Access-Control-Allow-Headers": "Content-Type,Authorization",
+            "Access-Control-Allow-Headers": "Content-Type,Authorization,x-demo-user-id",
             "Access-Control-Allow-Methods": "GET,POST,DELETE,OPTIONS",
         },
         "body": json.dumps(body, ensure_ascii=False),
@@ -875,7 +1007,9 @@ def api_lambda_handler(event: dict[str, Any], context: Any = None) -> dict[str, 
     if method == "OPTIONS":
         return _apigw_response(200, {"ok": True})
 
-    path = event.get("path", "/")
+    raw_path = event.get("path", "/")
+    stage = str(event.get("requestContext", {}).get("stage") or "")
+    path = raw_path[len(f"/{stage}") :] if stage and raw_path.startswith(f"/{stage}/") else raw_path
     path_params = event.get("pathParameters") or {}
     headers = event.get("headers") or {}
     claims = event.get("requestContext", {}).get("authorizer", {}).get("claims")
@@ -885,11 +1019,44 @@ def api_lambda_handler(event: dict[str, Any], context: Any = None) -> dict[str, 
     body_dict = json.loads(body_raw) if isinstance(body_raw, str) else body_raw
 
     try:
+        if method == "GET" and path == "/health":
+            return _apigw_response(200, {"status": "ok", "service": "andaaz-se"})
+        if method == "GET" and path == "/recipes":
+            return _apigw_response(200, svc.list_recipes(principal))
         if method == "GET" and path == "/demo/recipe":
             return _apigw_response(200, svc.get_demo_bundle(principal))
+        if method == "GET" and path.startswith("/demo/media/"):
+            ensure_demo_assets()
+            rel = path[len("/demo/media/") :]
+            base = DEMO_ASSETS_DIR.resolve()
+            target = (base / rel).resolve()
+            if not str(target).startswith(str(base)) or not target.exists():
+                return _apigw_response(404, {"error": "Demo media asset not found"})
+            media_type = "video/mp4" if target.suffix == ".mp4" else "image/jpeg"
+            return {
+                "statusCode": 200,
+                "isBase64Encoded": True,
+                "headers": {
+                    "Content-Type": media_type,
+                    "Access-Control-Allow-Origin": "*",
+                    "Access-Control-Allow-Headers": "Content-Type,Authorization,x-demo-user-id",
+                    "Access-Control-Allow-Methods": "GET,OPTIONS",
+                },
+                "body": base64.b64encode(target.read_bytes()).decode("ascii"),
+            }
         if method == "POST" and path == "/demo/audio":
+            ab = AudioRequestBody(**body_dict)
             return _apigw_response(
-                200, svc.get_recipe_audio(principal, DEMO_RECIPE_ID, AudioRequestBody(**body_dict).lang)
+                200,
+                svc.get_recipe_audio(
+                    principal,
+                    DEMO_RECIPE_ID,
+                    lang=ab.lang,
+                    scope=ab.scope,
+                    step_index=ab.step_index,
+                    moment_id=ab.moment_id,
+                    speed=ab.speed,
+                ),
             )
         if method == "POST" and path == "/recipes/upload-url":
             return _apigw_response(
@@ -898,10 +1065,34 @@ def api_lambda_handler(event: dict[str, Any], context: Any = None) -> dict[str, 
         if method == "POST" and path.endswith("/start"):
             return _apigw_response(200, svc.start_pipeline(principal, path_params["recipe_id"]))
         if method == "POST" and path.endswith("/audio"):
+            ab = AudioRequestBody(**body_dict)
             return _apigw_response(
                 200,
                 svc.get_recipe_audio(
-                    principal, path_params["recipe_id"], AudioRequestBody(**body_dict).lang
+                    principal,
+                    path_params["recipe_id"],
+                    lang=ab.lang,
+                    scope=ab.scope,
+                    step_index=ab.step_index,
+                    moment_id=ab.moment_id,
+                    speed=ab.speed,
+                ),
+            )
+        if method == "GET" and "/steps/" in path and path.endswith("/audio"):
+            qparams = event.get("queryStringParameters") or {}
+            step_idx = int(path_params.get("step_index") or path_params.get("step_id") or 1)
+            rec_id = path_params.get("recipe_id", DEMO_RECIPE_ID)
+            if "/recipes/demo" in path:
+                rec_id = DEMO_RECIPE_ID
+            return _apigw_response(
+                200,
+                svc.get_recipe_audio(
+                    principal,
+                    rec_id,
+                    lang=str(qparams.get("lang", "hinglish")),
+                    scope="step",
+                    step_index=step_idx,
+                    speed=float(qparams.get("speed", 1.0)),
                 ),
             )
         if method == "GET" and path.startswith("/recipes/"):

@@ -6,8 +6,12 @@ from dataclasses import dataclass
 from typing import Any
 
 import cv2
-import mediapipe as mp
 import numpy as np
+
+try:
+    import mediapipe as mp
+except ImportError:
+    mp = None  # type: ignore[assignment]
 
 from backend.cv.hand_tracker import HandObservation
 from backend.cv.object_detector import DetectedCulinaryObject
@@ -168,7 +172,7 @@ def segment_ingredient_in_roi(
         )
 
     # Draw MediaPipe 21-point hand skeleton if detected
-    if hand_obs.detected and len(hand_obs.landmarks_px) == 21:
+    if hand_obs.detected and len(hand_obs.landmarks_px) == 21 and mp is not None:
         for conn in mp.tasks.vision.HandLandmarksConnections.HAND_CONNECTIONS:
             p1 = hand_obs.landmarks_px[conn.start]
             p2 = hand_obs.landmarks_px[conn.end]

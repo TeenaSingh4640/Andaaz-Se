@@ -31,89 +31,120 @@ def resolve_ffmpeg_bin(tool_name: str = "ffmpeg") -> str:
 
 
 def probe_video_metadata(video_path: Path) -> dict[str, Any]:
-    """Run ffprobe to extract duration_ms, fps, and resolution."""
-    cmd = [
-        resolve_ffmpeg_bin("ffprobe"),
-        "-v",
-        "quiet",
-        "-print_format",
-        "json",
-        "-show_format",
-        "-show_streams",
-        str(video_path),
-    ]
-    out = subprocess.check_output(cmd, text=True)
-    data = json.loads(out)
-    video_stream = next(
-        (s for s in data.get("streams", []) if s.get("codec_type") == "video"),
-        {},
-    )
-    has_audio = any(s.get("codec_type") == "audio" for s in data.get("streams", []))
-    duration_s = float(data.get("format", {}).get("duration") or video_stream.get("duration") or 0)
-    fps_raw = video_stream.get("r_frame_rate", "30/1")
-    num, den = (fps_raw.split("/") + ["1"])[:2]
-    fps = round(float(num) / max(float(den), 1.0), 2)
-    return {
-        "duration_ms": int(round(duration_s * 1000)),
-        "fps": fps,
-        "resolution": f"{video_stream.get('width', 0)}x{video_stream.get('height', 0)}",
-        "has_audio": has_audio,
-    }
+    """Run ffprobe (or OpenCV VideoCapture fallback) to extract duration_ms, fps, and resolution."""
+    try:
+        cmd = [
+            resolve_ffmpeg_bin("ffprobe"),
+            "-v",
+            "quiet",
+            "-print_format",
+            "json",
+            "-show_format",
+            "-show_streams",
+            str(video_path),
+        ]
+        out = subprocess.check_output(cmd, text=True)
+        data = json.loads(out)
+        video_stream = next(
+            (s for s in data.get("streams", []) if s.get("codec_type") == "video"),
+            {},
+        )
+        has_audio = any(s.get("codec_type") == "audio" for s in data.get("streams", []))
+        duration_s = float(data.get("format", {}).get("duration") or video_stream.get("duration") or 0)
+        fps_raw = video_stream.get("r_frame_rate", "30/1")
+        num, den = (fps_raw.split("/") + ["1"])[:2]
+        fps = round(float(num) / max(float(den), 1.0), 2)
+        return {
+            "duration_ms": int(round(duration_s * 1000)),
+            "fps": fps,
+            "resolution": f"{video_stream.get('width', 0)}x{video_stream.get('height', 0)}",
+            "has_audio": has_audio,
+        }
+    except FileNotFoundError:
+        import cv2
+
+        cap = cv2.VideoCapture(str(video_path))
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 24.0)
+        frames = float(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0)
+        w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 640)
+        h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 360)
+        cap.release()
+        duration_ms = int(round((frames / max(fps, 1.0)) * 1000)) if frames > 0 else 10_000
+        return {
+            "duration_ms": duration_ms,
+            "fps": round(fps, 2),
+            "resolution": f"{w}x{h}",
+            "has_audio": False,
+        }
 
 
 def has_audio_stream(video_path: Path) -> bool:
     """Return True if the video container includes at least one audio stream."""
-    cmd = [
-        resolve_ffmpeg_bin("ffprobe"),
-        "-v",
-        "quiet",
-        "-select_streams",
-        "a",
-        "-show_entries",
-        "stream=index",
-        "-of",
-        "json",
-        str(video_path),
-    ]
-    out = subprocess.check_output(cmd, text=True)
-    return bool(json.loads(out).get("streams"))
+    try:
+        cmd = [
+            resolve_ffmpeg_bin("ffprobe"),
+            "-v",
+            "quiet",
+            "-select_streams",
+            "a",
+            "-show_entries",
+            "stream=index",
+            "-of",
+            "json",
+            str(video_path),
+        ]
+        out = subprocess.check_output(cmd, text=True)
+        return bool(json.loads(out).get("streams"))
+    except FileNotFoundError:
+        return False
 
 
 def extract_audio_wav(video_path: Path, output_audio_path: Path) -> bool:
     """Extract 16kHz mono WAV audio; return False (and write 0.5s silent WAV) when video has no audio track."""
-    if not has_audio_stream(video_path):
-        silent_cmd = [
+    try:
+        if not has_audio_stream(video_path):
+            silent_cmd = [
+                resolve_ffmpeg_bin("ffmpeg"),
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=16000:cl=mono",
+                "-t",
+                "0.5",
+                "-acodec",
+                "pcm_s16le",
+                str(output_audio_path),
+            ]
+            subprocess.run(silent_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            return False
+
+        cmd = [
             resolve_ffmpeg_bin("ffmpeg"),
             "-y",
-            "-f",
-            "lavfi",
             "-i",
-            "anullsrc=r=16000:cl=mono",
-            "-t",
-            "0.5",
+            str(video_path),
+            "-vn",
             "-acodec",
             "pcm_s16le",
+            "-ar",
+            "16000",
+            "-ac",
+            "1",
             str(output_audio_path),
         ]
-        subprocess.run(silent_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        return False
+        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        return True
+    except FileNotFoundError:
+        import wave
 
-    cmd = [
-        resolve_ffmpeg_bin("ffmpeg"),
-        "-y",
-        "-i",
-        str(video_path),
-        "-vn",
-        "-acodec",
-        "pcm_s16le",
-        "-ar",
-        "16000",
-        "-ac",
-        "1",
-        str(output_audio_path),
-    ]
-    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-    return True
+        output_audio_path.parent.mkdir(parents=True, exist_ok=True)
+        with wave.open(str(output_audio_path), "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes(b"\x00\x00" * 8000)
+        return False
 
 
 def extract_moment_keyframes_and_clip(
@@ -141,55 +172,72 @@ def extract_moment_keyframes_and_clip(
 
     frame_paths: list[Path] = []
     step = (win_end_s - win_start_s) / max(num_frames - 1, 1)
-    for idx in range(num_frames):
-        ts = win_start_s + idx * step
-        fp = out_dir / f"frame_{idx:02d}.jpg"
+    clip_path: Path | None = None
+    try:
+        for idx in range(num_frames):
+            ts = win_start_s + idx * step
+            fp = out_dir / f"frame_{idx:02d}.jpg"
+            subprocess.run(
+                [
+                    resolve_ffmpeg_bin("ffmpeg"),
+                    "-y",
+                    "-ss",
+                    f"{ts:.3f}",
+                    "-i",
+                    str(video_path),
+                    "-frames:v",
+                    "1",
+                    "-q:v",
+                    "3",
+                    str(fp),
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+            )
+            frame_paths.append(fp)
+
+        clip_len = min(6.0, max(1.0, win_end_s - win_start_s))
+        clip_path = out_dir / "clip.mp4"
         subprocess.run(
             [
                 resolve_ffmpeg_bin("ffmpeg"),
                 "-y",
                 "-ss",
-                f"{ts:.3f}",
+                f"{win_start_s:.3f}",
+                "-t",
+                f"{clip_len:.3f}",
                 "-i",
                 str(video_path),
-                "-frames:v",
-                "1",
-                "-q:v",
-                "3",
-                str(fp),
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-c:a",
+                "aac",
+                "-movflags",
+                "+faststart",
+                str(clip_path),
             ],
             check=True,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
         )
-        frame_paths.append(fp)
+    except FileNotFoundError:
+        import cv2
 
-    clip_len = min(6.0, max(1.0, win_end_s - win_start_s))
-    clip_path = out_dir / "clip.mp4"
-    subprocess.run(
-        [
-            resolve_ffmpeg_bin("ffmpeg"),
-            "-y",
-            "-ss",
-            f"{win_start_s:.3f}",
-            "-t",
-            f"{clip_len:.3f}",
-            "-i",
-            str(video_path),
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-c:a",
-            "aac",
-            "-movflags",
-            "+faststart",
-            str(clip_path),
-        ],
-        check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-    )
+        cap = cv2.VideoCapture(str(video_path))
+        frame_paths = []
+        for idx in range(num_frames):
+            ts_ms = (win_start_s + idx * step) * 1000.0
+            cap.set(cv2.CAP_PROP_POS_MSEC, ts_ms)
+            ok, frame = cap.read()
+            if ok and frame is not None:
+                fp = out_dir / f"frame_{idx:02d}.jpg"
+                cv2.imwrite(str(fp), frame)
+                frame_paths.append(fp)
+        cap.release()
+        clip_path = None
 
     result: dict[str, Any] = {
         "frame_paths": frame_paths,
@@ -271,8 +319,10 @@ def extract_frames_handler(
                 s3.upload_file(str(fp), cfg.s3_bucket, key)
                 keyframe_keys.append(key)
 
-            clip_key = f"recipes/{recipe_id}/moments/{mid}/clip.mp4"
-            s3.upload_file(str(media["clip_path"]), cfg.s3_bucket, clip_key)
+            clip_key = None
+            if media.get("clip_path") and Path(media["clip_path"]).exists():
+                clip_key = f"recipes/{recipe_id}/moments/{mid}/clip.mp4"
+                s3.upload_file(str(media["clip_path"]), cfg.s3_bucket, clip_key)
 
             updated = dict(m)
             updated["keyframe_keys"] = keyframe_keys

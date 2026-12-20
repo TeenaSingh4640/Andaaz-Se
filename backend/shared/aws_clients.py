@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import boto3
+from botocore.config import Config
 
 from backend.shared.config import AppConfig, load_config
 
@@ -17,6 +18,9 @@ def make_boto_client(service_name: str, config: AppConfig | None = None) -> Any:
         kwargs["endpoint_url"] = cfg.localstack_endpoint
         kwargs.setdefault("aws_access_key_id", "test")
         kwargs.setdefault("aws_secret_access_key", "test")
+    elif service_name == "s3":
+        kwargs["endpoint_url"] = f"https://s3.{cfg.aws_region}.amazonaws.com"
+        kwargs["config"] = Config(signature_version="s3v4", s3={"addressing_style": "virtual"})
     return boto3.client(service_name, **kwargs)
 
 

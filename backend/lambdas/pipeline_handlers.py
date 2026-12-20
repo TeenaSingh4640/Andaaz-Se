@@ -63,8 +63,13 @@ def vision_read_handler(
         anchor_weights=anchor_weights,
     )
     cv_dict = cv_tel.to_dict()
+    import os
     annotated_bytes = cv_tel.segmentation.annotated_jpeg_bytes
-    if annotated_bytes and (not cfg.use_mock_llm or cfg.localstack_endpoint):
+    if annotated_bytes and (
+        not cfg.use_mock_llm
+        or cfg.localstack_endpoint
+        or os.getenv("USE_S3_PRESIGN", "false").lower() == "true"
+    ):
         try:
             s3 = make_boto_client("s3", cfg)
             annotated_key = f"recipes/{recipe_id}/moments/{moment.moment_id}/annotated_proof.jpg"
@@ -219,17 +224,23 @@ def publish_handler(
     published = event["published_recipe"]
 
     export_key = f"recipes/{recipe_id}/published_recipe.json"
-    try:
-        s3 = make_boto_client("s3", cfg)
-        s3.put_object(
-            Bucket=cfg.s3_bucket,
-            Key=export_key,
-            Body=json.dumps(published, ensure_ascii=False, indent=2).encode("utf-8"),
-            ContentType="application/json",
-        )
-    except Exception:
-        if not cfg.use_mock_llm:
-            raise
+    import os
+    if (
+        not cfg.use_mock_llm
+        or cfg.localstack_endpoint
+        or os.getenv("USE_S3_PRESIGN", "false").lower() == "true"
+    ):
+        try:
+            s3 = make_boto_client("s3", cfg)
+            s3.put_object(
+                Bucket=cfg.s3_bucket,
+                Key=export_key,
+                Body=json.dumps(published, ensure_ascii=False, indent=2).encode("utf-8"),
+                ContentType="application/json",
+            )
+        except Exception:
+            if not cfg.use_mock_llm:
+                raise
 
     active_store.update_recipe(
         recipe_id,

@@ -17,6 +17,9 @@ frontend/.env.local
 .aws-sam/
 samconfig.toml
 localstack-data/
+infrastructure/.free_tier_layer/
+infrastructure/.free_tier_code/
+infrastructure/.packaged-free-tier.yaml
 
 # Media / Scratch / Local Tools
 .local_media/

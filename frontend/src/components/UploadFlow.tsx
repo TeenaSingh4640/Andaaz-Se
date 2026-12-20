@@ -1,13 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
 import {
+  ArrowRight,
+  CheckCircle2,
   Crosshair,
-  Film,
+  FileVideo,
+  Flame,
+  Languages,
   Play,
   RotateCcw,
   Scale,
   SlidersHorizontal,
   Trash2,
-  UploadCloud,
+  Upload,
 } from 'lucide-react'
 import {
   createUploadPresign,
@@ -27,29 +31,30 @@ import { PublishedRecipeView } from './PublishedRecipeView'
 
 interface Props {
   session: AuthSession
+  onOpenSample?: () => void
   onOpenPanCheck: (recipeId: string, step: RecipeStep) => void
 }
 
 const TERMINAL_STATUSES = new Set(['AWAITING_HUMAN_REVIEW', 'PUBLISHED', 'FAILED'])
 
 const UTENSIL_PRESETS: Array<{ label: string; cm: number; ml: number }> = [
-  { label: 'Medium Steel Katori', cm: 9.5, ml: 150 },
+  { label: 'Steel Katori', cm: 9.5, ml: 150 },
   { label: 'Kadhai Rim', cm: 24.0, ml: 2000 },
   { label: 'Flat Tawa', cm: 26.0, ml: 0 },
   { label: 'Tablespoon', cm: 4.5, ml: 15 },
   { label: 'Tadka Pan', cm: 11.5, ml: 250 },
 ]
 
-export function UploadFlow({ session, onOpenPanCheck }: Props) {
+export function UploadFlow({ session, onOpenSample, onOpenPanCheck }: Props) {
   const [title, setTitle] = useState('')
-  const [refName, setRefName] = useState('Medium Steel Katori')
+  const [refName, setRefName] = useState('Steel Katori')
   const [refVolume, setRefVolume] = useState(150)
   const [refCm, setRefCm] = useState(9.5)
   const [useScaleWeights, setUseScaleWeights] = useState(false)
   const [mainItemName, setMainItemName] = useState('Primary Ingredient')
-  const [carrotGrams, setCarrotGrams] = useState(500)
-  const [milkMl, setMilkMl] = useState(500)
-  const [sugarGrams, setSugarGrams] = useState(100)
+  const [mainGrams, setMainGrams] = useState(500)
+  const [liquidMl, setLiquidMl] = useState(500)
+  const [seasoningGrams, setSeasoningGrams] = useState(50)
   const [showCalibration, setShowCalibration] = useState(false)
   const [lockFrame1First, setLockFrame1First] = useState(false)
   const [consentGiven, setConsentGiven] = useState(true)
@@ -69,6 +74,7 @@ export function UploadFlow({ session, onOpenPanCheck }: Props) {
   const [recipeState, setRecipeState] = useState<RecipeStatusResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const insightsRef = useRef<HTMLDivElement | null>(null)
 
   // Real-time Server-Sent Events (SSE) stream subscription
   useEffect(() => {
@@ -120,7 +126,7 @@ export function UploadFlow({ session, onOpenPanCheck }: Props) {
 
   function handleSelectedFile(selectedFile: File) {
     if (!consentGiven) {
-      setError('Please confirm family recording consent before uploading.')
+      setError('Please confirm family consent before uploading.')
       return
     }
     const inferredTitle =
@@ -129,7 +135,7 @@ export function UploadFlow({ session, onOpenPanCheck }: Props) {
         .replace(/\.[^.]+$/, '')
         .replace(/[_-]+/g, ' ')
         .trim() ||
-      'Home Cooking Recipe'
+      'Uploaded Cooking Recipe'
     setTitle(inferredTitle)
     setError(null)
 
@@ -147,7 +153,7 @@ export function UploadFlow({ session, onOpenPanCheck }: Props) {
     lockedBox: [number, number, number, number] | null
   ) {
     if (!consentGiven) {
-      setError('Please confirm family recording consent before uploading.')
+      setError('Please confirm family consent before uploading.')
       return
     }
     const inferredTitle =
@@ -156,7 +162,7 @@ export function UploadFlow({ session, onOpenPanCheck }: Props) {
         .replace(/\.[^.]+$/, '')
         .replace(/[_-]+/g, ' ')
         .trim() ||
-      'Home Cooking Recipe'
+      'Uploaded Cooking Recipe'
     setTitle(inferredTitle)
     setUploading(true)
     setError(null)
@@ -164,7 +170,7 @@ export function UploadFlow({ session, onOpenPanCheck }: Props) {
     setLiveStages([
       {
         id: 'UPLOAD',
-        label: 'S3 Upload',
+        label: '1. Upload',
         service: 'Amazon S3',
         status: 'running',
         detail: `Uploading ${selectedFile.name}...`,
@@ -189,9 +195,9 @@ export function UploadFlow({ session, onOpenPanCheck }: Props) {
           : undefined,
         anchor_weights: useScaleWeights
           ? [
-              { ingredient: mainItemName, total_amount: carrotGrams, unit: 'g' },
-              { ingredient: 'liquid base', total_amount: milkMl, unit: 'ml' },
-              { ingredient: 'seasoning/sugar', total_amount: sugarGrams, unit: 'g' },
+              { ingredient: mainItemName, total_amount: mainGrams, unit: 'g' },
+              { ingredient: 'liquid base', total_amount: liquidMl, unit: 'ml' },
+              { ingredient: 'seasoning', total_amount: seasoningGrams, unit: 'g' },
             ]
           : [],
       })
@@ -264,346 +270,389 @@ export function UploadFlow({ session, onOpenPanCheck }: Props) {
   const livePxPerCm = livePxSpan > 0 && refCm > 0 ? (livePxSpan / refCm).toFixed(2) : null
 
   return (
-    <div className="space-y-6">
-      {/* Clean Upload-First Home Screen */}
+    <div className="space-y-8">
+      {/* Screen 1 — Airy Centered Upload-First Home */}
       {!isProcessingOrDone && (
-        <section className="mx-auto max-w-3xl rounded-3xl border border-[#E5C9A8] bg-[#FFFDF8] p-6 shadow-sm sm:p-8">
-          <div className="text-center">
-            <h2 className="text-2xl font-extrabold tracking-tight text-[#2D211B] sm:text-3xl">
-              Upload Any Recipe Video
-            </h2>
-            <p className="mx-auto mt-1.5 max-w-xl text-sm text-[#6B5447]">
-              Drop any home cooking video in any cuisine or language (MP4/MOV, up to 3 mins).
-              Full-timeline Computer Vision &amp; Multimodal AI detect utensils, segment visual
-              portions, and extract calibrated recipe steps with honest uncertainty ranges.
-            </p>
-          </div>
-
-          {!pendingFile ? (
-            <div
-              onDragOver={(e) => {
-                e.preventDefault()
-                setDragActive(true)
-              }}
-              onDragLeave={() => setDragActive(false)}
-              onDrop={(e) => {
-                e.preventDefault()
-                setDragActive(false)
-                const dropped = e.dataTransfer.files?.[0]
-                if (dropped) handleSelectedFile(dropped)
-              }}
-              onClick={() => fileInputRef.current?.click()}
-              className={`mt-6 flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-12 text-center transition ${
-                dragActive
-                  ? 'border-[#9E3B1F] bg-amber-50/70'
-                  : 'border-[#D9C0A3] bg-[#FBF6EE] hover:border-[#9E3B1F] hover:bg-[#F7EFE2]'
-              }`}
-            >
-              <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[#9E3B1F] text-white shadow-sm">
-                <UploadCloud className="h-7 w-7" />
-              </div>
-              <p className="mt-4 text-base font-bold text-[#2D211B]">
-                Drop Dadi&apos;s video here, or click to browse
+        <div className="mx-auto max-w-2xl pt-4 sm:pt-8">
+          <section className="rounded-3xl border border-[#E8DDD0] bg-white p-7 shadow-[0_8px_32px_rgb(35,25,21,0.04)] sm:p-10">
+            <div className="text-center">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#EDF7F2] px-3 py-1 text-[11px] font-bold text-[#1F6E52]">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#1F6E52]" />
+                Recipe-Agnostic · Any Language
+              </span>
+              <h2 className="mt-4 text-3xl font-extrabold tracking-tight text-[#231915]">
+                Upload Any Cooking Video
+              </h2>
+              <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-[#6D594D]">
+                Turn any home kitchen video into calibrated, beginner-proof measurements synced to
+                every moment.
               </p>
-              <p className="mt-1 flex items-center gap-1.5 text-xs text-[#6B5447]">
-                <Film className="h-3.5 w-3.5 text-[#9E3B1F]" />
-                MP4 or MOV · Up to 3 minutes · Real-time SSE CV streaming
-              </p>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="video/mp4,video/quicktime,video/*"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0]
-                  if (f) handleSelectedFile(f)
-                }}
-              />
             </div>
-          ) : (
-            /* Interactive "Click / Draw Utensil in Frame 1" Visual Scale Tool */
-            <div className="mt-6 rounded-2xl border border-[#D8BE9F] bg-[#FBF6EE] p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Crosshair className="h-4 w-4 text-[#9E3B1F]" />
-                  <div>
-                    <h3 className="text-sm font-bold text-[#2D211B]">
-                      Frame-1 Visual Utensil Scale Calibrator
-                    </h3>
-                    <p className="text-[11px] text-[#6B5447]">
-                      Drag a box (or click center) over the {refName} in Frame 1 to lock exact
-                      px/cm before processing.
-                    </p>
-                  </div>
+
+            {!pendingFile ? (
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault()
+                  setDragActive(true)
+                }}
+                onDragLeave={() => setDragActive(false)}
+                onDrop={(e) => {
+                  e.preventDefault()
+                  setDragActive(false)
+                  const dropped = e.dataTransfer.files?.[0]
+                  if (dropped) handleSelectedFile(dropped)
+                }}
+                onClick={() => fileInputRef.current?.click()}
+                className={`mt-7 flex cursor-pointer flex-col items-center justify-center rounded-2xl border border-dashed px-6 py-11 text-center transition ${
+                  dragActive
+                    ? 'border-[#A83B1E] bg-[#FDF3EF]'
+                    : 'border-[#DFD1C1] bg-[#FAF6F0]/75 hover:border-[#A83B1E]/60 hover:bg-[#F7EFE6]/70'
+                }`}
+              >
+                <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[#F7ECE8] text-[#A83B1E]">
+                  <FileVideo className="h-5 w-5" />
                 </div>
-                {livePxPerCm && (
-                  <span className="rounded-full bg-emerald-100 px-3 py-1 font-mono text-xs font-bold text-emerald-900">
-                    Locked: {livePxSpan}px / {refCm}cm = {livePxPerCm} px/cm
-                  </span>
-                )}
+                <p className="mt-4 text-sm font-bold text-[#231915]">
+                  Drop your cooking video here
+                </p>
+                <p className="mt-1 text-xs text-[#6D594D]">
+                  MP4 or MOV up to 3 minutes · Hindi, English, Tamil, or any regional dialect
+                </p>
+                <span className="mt-4 inline-flex items-center gap-1.5 rounded-xl border border-[#E2D5C5] bg-white px-4 py-2 text-xs font-semibold text-[#231915] shadow-2xs">
+                  <Upload className="h-3.5 w-3.5 text-[#6D594D]" />
+                  Browse Video File
+                </span>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="video/mp4,video/quicktime,video/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0]
+                    if (f) handleSelectedFile(f)
+                  }}
+                />
               </div>
-
-              <div className="mt-3 flex flex-wrap gap-1.5">
-                {UTENSIL_PRESETS.map((preset) => (
-                  <button
-                    key={preset.label}
-                    type="button"
-                    onClick={() => {
-                      setRefName(preset.label)
-                      setRefCm(preset.cm)
-                      if (preset.ml > 0) setRefVolume(preset.ml)
-                    }}
-                    className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
-                      refName === preset.label
-                        ? 'bg-[#9E3B1F] text-white'
-                        : 'bg-white text-[#5B4538] ring-1 ring-[#DEC9B2] hover:bg-amber-50'
-                    }`}
-                  >
-                    {preset.label} ({preset.cm}cm)
-                  </button>
-                ))}
-              </div>
-
-              {frame1DataUrl && (
-                <div className="relative mt-3 select-none overflow-hidden rounded-xl border border-[#D8BE9F] bg-black">
-                  <img
-                    ref={frameImgRef}
-                    src={frame1DataUrl}
-                    alt="Frame 1 preview for utensil calibration"
-                    draggable={false}
-                    onMouseDown={(e) => {
-                      const pt = pointerToNorm(e.clientX, e.clientY)
-                      setDragStartNorm(pt)
-                      setBboxNorm([pt[0], pt[1], pt[0], pt[1]])
-                    }}
-                    onMouseMove={(e) => {
-                      if (!dragStartNorm) return
-                      const pt = pointerToNorm(e.clientX, e.clientY)
-                      setBboxNorm([
-                        Math.min(dragStartNorm[0], pt[0]),
-                        Math.min(dragStartNorm[1], pt[1]),
-                        Math.max(dragStartNorm[0], pt[0]),
-                        Math.max(dragStartNorm[1], pt[1]),
-                      ])
-                    }}
-                    onMouseUp={(e) => {
-                      if (!dragStartNorm) return
-                      const pt = pointerToNorm(e.clientX, e.clientY)
-                      const dx = Math.abs(pt[0] - dragStartNorm[0])
-                      const dy = Math.abs(pt[1] - dragStartNorm[1])
-                      if (dx < 0.025 && dy < 0.025) {
-                        // Single click convenience: center a clean square around click point
-                        const half = 0.1
-                        setBboxNorm([
-                          Math.max(0, pt[0] - half),
-                          Math.max(0, pt[1] - half),
-                          Math.min(1, pt[0] + half),
-                          Math.min(1, pt[1] + half),
-                        ])
-                      }
-                      setDragStartNorm(null)
-                    }}
-                    className="max-h-72 w-full cursor-crosshair object-contain"
-                  />
-                  {bboxNorm && (
-                    <div
-                      className="pointer-events-none absolute border-2 border-sky-400 bg-sky-400/20"
-                      style={{
-                        left: `${bboxNorm[0] * 100}%`,
-                        top: `${bboxNorm[1] * 100}%`,
-                        width: `${(bboxNorm[2] - bboxNorm[0]) * 100}%`,
-                        height: `${(bboxNorm[3] - bboxNorm[1]) * 100}%`,
-                      }}
-                    >
-                      <span className="absolute -top-5 left-0 rounded bg-sky-500 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
-                        {refName} ({refCm}cm)
-                      </span>
+            ) : (
+              /* Interactive "Click / Draw Utensil in Frame 1" Visual Scale Tool */
+              <div className="mt-7 rounded-2xl border border-[#E2D5C5] bg-[#FAF6F0] p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Crosshair className="h-4 w-4 text-[#A83B1E]" />
+                    <div>
+                      <h3 className="text-xs font-bold text-[#231915]">
+                        Frame-1 Utensil Scale Calibration
+                      </h3>
+                      <p className="text-[11px] text-[#6D594D]">
+                        Click or drag a box over the {refName} in Frame 1 to lock px/cm.
+                      </p>
                     </div>
+                  </div>
+                  {livePxPerCm && (
+                    <span className="rounded-full bg-[#EDF7F2] px-2.5 py-1 font-mono text-[11px] font-bold text-[#1F6E52]">
+                      {livePxSpan}px · {livePxPerCm} px/cm
+                    </span>
                   )}
                 </div>
-              )}
 
-              <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={resetUpload}
-                  className="rounded-xl border border-[#DEC9B2] bg-white px-3.5 py-2 text-xs font-semibold text-[#5B4538] hover:bg-[#FBF6EE]"
-                >
-                  Choose Different Video
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void processFile(pendingFile, bboxNorm)}
-                  className="inline-flex items-center gap-2 rounded-xl bg-[#9E3B1F] px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-[#822F17]"
-                >
-                  <Play className="h-4 w-4" />
-                  {bboxNorm ? 'Start Analysis with Frame-1 Lock' : 'Start Analysis Now'}
-                </button>
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  {UTENSIL_PRESETS.map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => {
+                        setRefName(preset.label)
+                        setRefCm(preset.cm)
+                        if (preset.ml > 0) setRefVolume(preset.ml)
+                      }}
+                      className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+                        refName === preset.label
+                          ? 'bg-[#A83B1E] text-white'
+                          : 'border border-[#E2D5C5] bg-white text-[#6D594D] hover:text-[#231915]'
+                      }`}
+                    >
+                      {preset.label} ({preset.cm}cm)
+                    </button>
+                  ))}
+                </div>
+
+                {frame1DataUrl && (
+                  <div className="relative mt-3 select-none overflow-hidden rounded-xl border border-[#E2D5C5] bg-[#14100E]">
+                    <img
+                      ref={frameImgRef}
+                      src={frame1DataUrl}
+                      alt="Frame 1 preview for utensil calibration"
+                      draggable={false}
+                      onMouseDown={(e) => {
+                        const pt = pointerToNorm(e.clientX, e.clientY)
+                        setDragStartNorm(pt)
+                        setBboxNorm([pt[0], pt[1], pt[0], pt[1]])
+                      }}
+                      onMouseMove={(e) => {
+                        if (!dragStartNorm) return
+                        const pt = pointerToNorm(e.clientX, e.clientY)
+                        setBboxNorm([
+                          Math.min(dragStartNorm[0], pt[0]),
+                          Math.min(dragStartNorm[1], pt[1]),
+                          Math.max(dragStartNorm[0], pt[0]),
+                          Math.max(dragStartNorm[1], pt[1]),
+                        ])
+                      }}
+                      onMouseUp={(e) => {
+                        if (!dragStartNorm) return
+                        const pt = pointerToNorm(e.clientX, e.clientY)
+                        const dx = Math.abs(pt[0] - dragStartNorm[0])
+                        const dy = Math.abs(pt[1] - dragStartNorm[1])
+                        if (dx < 0.025 && dy < 0.025) {
+                          const half = 0.1
+                          setBboxNorm([
+                            Math.max(0, pt[0] - half),
+                            Math.max(0, pt[1] - half),
+                            Math.min(1, pt[0] + half),
+                            Math.min(1, pt[1] + half),
+                          ])
+                        }
+                        setDragStartNorm(null)
+                      }}
+                      className="max-h-72 w-full cursor-crosshair object-contain"
+                    />
+                    {bboxNorm && (
+                      <div
+                        className="pointer-events-none absolute border-2 border-sky-400 bg-sky-400/20"
+                        style={{
+                          left: `${bboxNorm[0] * 100}%`,
+                          top: `${bboxNorm[1] * 100}%`,
+                          width: `${(bboxNorm[2] - bboxNorm[0]) * 100}%`,
+                          height: `${(bboxNorm[3] - bboxNorm[1]) * 100}%`,
+                        }}
+                      >
+                        <span className="absolute -top-5 left-0 rounded bg-sky-600 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+                          {refName} ({refCm}cm)
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="mt-3 flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={resetUpload}
+                    className="rounded-xl border border-[#E2D5C5] bg-white px-3 py-1.5 text-xs font-semibold text-[#6D594D] hover:text-[#231915]"
+                  >
+                    Choose Different Video
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void processFile(pendingFile, bboxNorm)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#A83B1E] px-4 py-2 text-xs font-bold text-white hover:bg-[#8E3016]"
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                    {bboxNorm ? 'Start with Frame-1 Lock' : 'Start Analysis Now'}
+                  </button>
+                </div>
               </div>
-            </div>
-          )}
+            )}
 
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-xs text-[#5B4538]">
-            <div className="flex flex-wrap items-center gap-4">
-              <label className="flex items-center gap-2">
+            {/* Slim Consent & Optional Calibration Strip */}
+            <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#EFE6DA] bg-[#FAF6F0] px-4 py-2.5 text-xs">
+              <label className="flex cursor-pointer items-center gap-2 font-medium text-[#231915]">
                 <input
                   type="checkbox"
                   checked={consentGiven}
                   onChange={(e) => setConsentGiven(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-[#A83B1E]"
                 />
                 <span>Family consent confirmed</span>
               </label>
-              <label className="flex items-center gap-1.5 font-semibold text-[#9E3B1F]">
-                <input
-                  type="checkbox"
-                  checked={lockFrame1First}
-                  onChange={(e) => setLockFrame1First(e.target.checked)}
-                />
-                <Crosshair className="h-3.5 w-3.5" />
-                <span>Preview Frame 1 to calibrate utensil first</span>
-              </label>
+
+              <button
+                type="button"
+                onClick={() => setShowCalibration((v) => !v)}
+                className="inline-flex items-center gap-1.5 font-semibold text-[#A83B1E] hover:underline"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                {showCalibration
+                  ? 'Hide calibration options'
+                  : 'Optional: Calibrate Frame-1 Utensil or Scale Weights'}
+              </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setShowCalibration((v) => !v)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#DEC9B2] bg-white px-3 py-1.5 font-semibold text-[#5B4538] hover:bg-[#FBF6EE]"
-            >
-              <SlidersHorizontal className="h-3.5 w-3.5 text-[#9E3B1F]" />
-              {showCalibration ? 'Hide Scale Options' : 'Optional: Title & Scale Weights'}
-            </button>
-          </div>
-
-          {showCalibration && (
-            <div className="mt-4 grid gap-3 rounded-2xl border border-[#EFE3D2] bg-[#FBF6EE] p-4 sm:grid-cols-3">
-              <label className="block text-xs font-semibold text-[#5B4538] sm:col-span-3">
-                Recipe Title
-                <input
-                  type="text"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-[#DEC9B2] bg-white px-3 py-2 text-sm"
-                />
-              </label>
-              <label className="block text-xs font-semibold text-[#5B4538]">
-                Frame-1 Reference Utensil
-                <input
-                  type="text"
-                  value={refName}
-                  onChange={(e) => setRefName(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-[#DEC9B2] bg-white px-3 py-2 text-sm"
-                />
-              </label>
-              <label className="block text-xs font-semibold text-[#5B4538]">
-                Utensil Span (cm)
-                <input
-                  type="number"
-                  step="0.5"
-                  value={refCm}
-                  onChange={(e) => setRefCm(Number(e.target.value))}
-                  className="mt-1 w-full rounded-xl border border-[#DEC9B2] bg-white px-3 py-2 text-sm"
-                />
-              </label>
-              <label className="block text-xs font-semibold text-[#5B4538]">
-                Reference Volume (ml)
-                <input
-                  type="number"
-                  value={refVolume}
-                  onChange={(e) => setRefVolume(Number(e.target.value))}
-                  className="mt-1 w-full rounded-xl border border-[#DEC9B2] bg-white px-3 py-2 text-sm"
-                />
-              </label>
-              <div className="grid grid-cols-3 gap-2 sm:col-span-3">
-                <label className="col-span-3 flex items-center gap-2 text-xs font-semibold text-[#5B4538]">
+            {showCalibration && (
+              <div className="mt-4 grid gap-3 rounded-2xl border border-[#EFE6DA] bg-[#FAF6F0] p-4 sm:grid-cols-3">
+                <label className="block text-xs font-semibold text-[#6D594D] sm:col-span-3">
+                  Recipe Title (optional — inferred automatically if left blank)
+                  <input
+                    type="text"
+                    placeholder="e.g. Homemade Pasta / Dal Tadka"
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-[#E2D5C5] bg-white px-3 py-2 text-sm text-[#231915]"
+                  />
+                </label>
+                <label className="flex items-center gap-2 text-xs font-semibold text-[#A83B1E] sm:col-span-3">
                   <input
                     type="checkbox"
-                    checked={useScaleWeights}
-                    onChange={(e) => setUseScaleWeights(e.target.checked)}
+                    checked={lockFrame1First}
+                    onChange={(e) => setLockFrame1First(e.target.checked)}
+                    className="accent-[#A83B1E]"
                   />
-                  Include optional pre-cook kitchen-scale totals
+                  Open Frame-1 visual calibrator before starting upload
                 </label>
-                {useScaleWeights && (
-                  <>
-                    <label className="block text-xs font-semibold text-[#5B4538]">
-                      <span className="inline-flex items-center gap-1">
-                        <Scale className="h-3 w-3 text-[#9E3B1F]" /> Main Ingredient (g)
-                      </span>
-                      <input
-                        type="text"
-                        value={mainItemName}
-                        onChange={(e) => setMainItemName(e.target.value)}
-                        className="mt-1 mb-1 w-full rounded-xl border border-[#DEC9B2] bg-white px-2.5 py-1 text-xs"
-                      />
-                      <input
-                        type="number"
-                        value={carrotGrams}
-                        onChange={(e) => setCarrotGrams(Number(e.target.value))}
-                        className="w-full rounded-xl border border-[#DEC9B2] bg-white px-2.5 py-1.5 text-sm"
-                      />
-                    </label>
-                    <label className="block text-xs font-semibold text-[#5B4538]">
-                      Liquid / Water (ml)
-                      <input
-                        type="number"
-                        value={milkMl}
-                        onChange={(e) => setMilkMl(Number(e.target.value))}
-                        className="mt-1 w-full rounded-xl border border-[#DEC9B2] bg-white px-2.5 py-1.5 text-sm"
-                      />
-                    </label>
-                    <label className="block text-xs font-semibold text-[#5B4538]">
-                      Spice / Seasoning (g)
-                      <input
-                        type="number"
-                        value={sugarGrams}
-                        onChange={(e) => setSugarGrams(Number(e.target.value))}
-                        className="mt-1 w-full rounded-xl border border-[#DEC9B2] bg-white px-2.5 py-1.5 text-sm"
-                      />
-                    </label>
-                  </>
-                )}
-              </div>
-            </div>
-          )}
+                <label className="block text-xs font-semibold text-[#6D594D]">
+                  Reference Utensil
+                  <input
+                    type="text"
+                    value={refName}
+                    onChange={(e) => setRefName(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-[#E2D5C5] bg-white px-3 py-1.5 text-sm text-[#231915]"
+                  />
+                </label>
+                <label className="block text-xs font-semibold text-[#6D594D]">
+                  Utensil Span (cm)
+                  <input
+                    type="number"
+                    step="0.5"
+                    value={refCm}
+                    onChange={(e) => setRefCm(Number(e.target.value))}
+                    className="mt-1 w-full rounded-xl border border-[#E2D5C5] bg-white px-3 py-1.5 text-sm text-[#231915]"
+                  />
+                </label>
+                <label className="block text-xs font-semibold text-[#6D594D]">
+                  Reference Volume (ml)
+                  <input
+                    type="number"
+                    value={refVolume}
+                    onChange={(e) => setRefVolume(Number(e.target.value))}
+                    className="mt-1 w-full rounded-xl border border-[#E2D5C5] bg-white px-3 py-1.5 text-sm text-[#231915]"
+                  />
+                </label>
 
-          {error && (
-            <p className="mt-4 rounded-xl bg-red-50 p-3 text-xs font-medium text-red-800 ring-1 ring-red-200">
-              {error}
-            </p>
-          )}
-        </section>
+                <div className="grid grid-cols-3 gap-2 sm:col-span-3">
+                  <label className="col-span-3 flex items-center gap-2 text-xs font-semibold text-[#6D594D]">
+                    <input
+                      type="checkbox"
+                      checked={useScaleWeights}
+                      onChange={(e) => setUseScaleWeights(e.target.checked)}
+                      className="accent-[#A83B1E]"
+                    />
+                    Include pre-cook kitchen-scale totals
+                  </label>
+                  {useScaleWeights && (
+                    <>
+                      <label className="block text-xs font-semibold text-[#6D594D]">
+                        <span className="inline-flex items-center gap-1">
+                          <Scale className="h-3 w-3 text-[#A83B1E]" /> Main (g)
+                        </span>
+                        <input
+                          type="text"
+                          value={mainItemName}
+                          onChange={(e) => setMainItemName(e.target.value)}
+                          className="mt-1 mb-1 w-full rounded-xl border border-[#E2D5C5] bg-white px-2.5 py-1 text-xs"
+                        />
+                        <input
+                          type="number"
+                          value={mainGrams}
+                          onChange={(e) => setMainGrams(Number(e.target.value))}
+                          className="w-full rounded-xl border border-[#E2D5C5] bg-white px-2.5 py-1.5 text-sm"
+                        />
+                      </label>
+                      <label className="block text-xs font-semibold text-[#6D594D]">
+                        Liquid (ml)
+                        <input
+                          type="number"
+                          value={liquidMl}
+                          onChange={(e) => setLiquidMl(Number(e.target.value))}
+                          className="mt-1 w-full rounded-xl border border-[#E2D5C5] bg-white px-2.5 py-1.5 text-sm"
+                        />
+                      </label>
+                      <label className="block text-xs font-semibold text-[#6D594D]">
+                        Seasoning (g)
+                        <input
+                          type="number"
+                          value={seasoningGrams}
+                          onChange={(e) => setSeasoningGrams(Number(e.target.value))}
+                          className="mt-1 w-full rounded-xl border border-[#E2D5C5] bg-white px-2.5 py-1.5 text-sm"
+                        />
+                      </label>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Clean Bottom CTA Bar */}
+            {!pendingFile && (
+              <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-xs text-[#6D594D]">
+                  <span>Quick demo:</span>
+                  {onOpenSample && (
+                    <button
+                      type="button"
+                      onClick={onOpenSample}
+                      className="rounded-full border border-[#E8DDD0] bg-[#FAF6F0] px-3 py-1 font-semibold text-[#231915] hover:border-[#A83B1E]/40 hover:text-[#A83B1E]"
+                    >
+                      Try Sample Recipe
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#A83B1E] px-5 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-[#8E3016]"
+                >
+                  Start Analysis
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
+            {error && (
+              <p className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800">
+                {error}
+              </p>
+            )}
+          </section>
+
+          {/* Subtle Studio Trust Footer */}
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-6 text-xs font-medium text-[#6D594D]">
+            <span className="inline-flex items-center gap-1.5">
+              <CheckCircle2 className="h-3.5 w-3.5 text-[#1F6E52]" />
+              Scale-locked gram ranges
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <Languages className="h-3.5 w-3.5 text-[#A83B1E]" />
+              Synced bilingual transcript
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <Flame className="h-3.5 w-3.5 text-[#B45309]" />
+              Hands-free Cook-Along
+            </span>
+          </div>
+        </div>
       )}
 
-      {/* Automatic Transition Straight Into Live SSE Extraction & Deep Details */}
+      {/* Screen 2 & Beyond — SSE Live Tracker -> Split Video Insights -> Grounded Recipe */}
       {isProcessingOrDone && (
-        <div className="space-y-6">
+        <div className="space-y-8">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <p className="text-xs font-bold uppercase tracking-wider text-[#9E3B1F]">
-                Processing Recipe {activeRecipeId || ''}
-              </p>
-              <h2 className="text-2xl font-extrabold text-[#2D211B]">
-                {recipeState?.extraction_summary?.dish_name || title || 'Analyzing Video...'}
-              </h2>
-              {recipeState?.extraction_summary?.cooking_method && (
-                <p className="mt-0.5 text-xs text-[#6B5447]">
-                  {recipeState.extraction_summary.cooking_method}
-                </p>
-              )}
-            </div>
+            <p className="font-mono text-xs font-semibold text-[#6D594D]">
+              Session ID: {activeRecipeId || 'initializing'}
+            </p>
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
                 onClick={resetUpload}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[#DEC9B2] bg-white px-3.5 py-2 text-xs font-semibold text-[#5B4538] hover:bg-[#FBF6EE]"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#E2D5C5] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#231915] hover:border-[#A83B1E]/40"
               >
-                <RotateCcw className="h-3.5 w-3.5" />
+                <RotateCcw className="h-3.5 w-3.5 text-[#6D594D]" />
                 Upload Another Video
               </button>
               {activeRecipeId && (
                 <button
                   type="button"
                   onClick={() => void handleDelete()}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-red-300 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-800 hover:bg-red-100"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                   Delete My Data
@@ -615,27 +664,35 @@ export function UploadFlow({ session, onOpenPanCheck }: Props) {
           <LiveStageTracker
             stages={liveStages}
             overallStatus={recipeState?.status || (uploading ? 'UPLOADING' : 'STARTING')}
+            dishName={recipeState?.extraction_summary?.dish_name || title || undefined}
+            cuisine={recipeState?.extraction_summary?.cuisine}
+            momentsCount={recipeState?.moments?.length}
             error={error || recipeState?.error}
+            onJumpToInsights={() =>
+              insightsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+            }
           />
 
-          {(recipeState?.extraction_summary || (recipeState?.moments?.length ?? 0) > 0) &&
-            activeRecipeId && (
-              <AnalysisDashboard
-                summary={recipeState?.extraction_summary}
-                moments={recipeState?.moments || []}
+          <div ref={insightsRef} className="space-y-8">
+            {(recipeState?.extraction_summary || (recipeState?.moments?.length ?? 0) > 0) &&
+              activeRecipeId && (
+                <AnalysisDashboard
+                  summary={recipeState?.extraction_summary}
+                  moments={recipeState?.moments || []}
+                  signedUrls={recipeState?.signed_urls}
+                  videoUrl={rawVideoUrl}
+                />
+              )}
+
+            {publishedRecipe && (
+              <PublishedRecipeView
+                session={session}
+                recipe={publishedRecipe}
                 signedUrls={recipeState?.signed_urls}
-                videoUrl={rawVideoUrl}
+                onOpenPanCheck={(step) => onOpenPanCheck(publishedRecipe.recipe_id, step)}
               />
             )}
-
-          {publishedRecipe && (
-            <PublishedRecipeView
-              session={session}
-              recipe={publishedRecipe}
-              signedUrls={recipeState?.signed_urls}
-              onOpenPanCheck={(step) => onOpenPanCheck(publishedRecipe.recipe_id, step)}
-            />
-          )}
+          </div>
         </div>
       )}
     </div>

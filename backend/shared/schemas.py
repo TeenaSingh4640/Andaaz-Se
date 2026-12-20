@@ -69,6 +69,7 @@ class VisionMomentAnalysis(BaseModel):
 
     moment_id: str = Field(min_length=1)
     spoken_phrase: str = Field(min_length=1)
+    hinglish_phrase: str | None = None
     english_translation: str | None = None
     ingredient: str = Field(min_length=1)
     action: MomentAction
@@ -157,7 +158,13 @@ class DetectedMoment(BaseModel):
     start_ms: int = Field(ge=0)
     end_ms: int = Field(ge=0)
     spoken_text: str = Field(min_length=1)
+    original_text: str | None = None
+    hinglish_phrase: str | None = None
+    hinglish_text: str | None = None
     english_translation: str | None = None
+    english_text: str | None = None
+    source_language: str | None = None
+    detected_language: str | None = None
     matched_phrase: str | None = None
     ingredient_guess: str = Field(min_length=1)
     heat_flame_level: str | None = None
@@ -183,6 +190,7 @@ class OpenEndedMomentCandidate(BaseModel):
     approx_timestamp_s: float = Field(ge=0.0)
     end_timestamp_s: float | None = Field(default=None, ge=0.0)
     spoken_or_visual_cue: str = Field(min_length=1)
+    hinglish_translation: str | None = None
     english_translation: str | None = None
     ingredient: str = Field(min_length=1)
     utensil: str | None = None
@@ -196,6 +204,8 @@ class OpenEndedRecipeExtraction(BaseModel):
     """Zero-template open-ended dish, cuisine, ingredient, and utensil extraction via Bedrock Multimodal."""
 
     dish_name: str = Field(min_length=1)
+    hinglish_title: str | None = None
+    source_language: str = "auto"
     cuisine: str = "Home-Style"
     cooking_method: str = Field(min_length=1)
     ingredients: list[str] = Field(default_factory=list)
@@ -211,6 +221,10 @@ class VideoExtractionSummary(BaseModel):
     recipe_id: str
     dish_name: str = "Home-Style Recipe"
     cuisine: str = ""
+    source_language: str = "auto"
+    detected_language: str = "auto"
+    hinglish_transcript: str = ""
+    original_transcript: str = ""
     cooking_method: str = ""
     extraction_mode: str = "hybrid_cv_rule"
     duration_ms: int = 0
@@ -275,6 +289,18 @@ class RecipeIngredient(BaseModel):
     end_ms: int = Field(ge=0)
 
 
+class NormalizedSegment(BaseModel):
+    """Timestamp-preserving multilingual -> Hinglish + English segment preserving strict grounding."""
+
+    segment_id: str = Field(min_length=1)
+    start_ms: int = Field(ge=0)
+    end_ms: int = Field(ge=0)
+    original_text: str = Field(min_length=1)
+    detected_language: str = Field(min_length=1)
+    hinglish_text: str = Field(min_length=1)
+    english_text: str = Field(min_length=1)
+
+
 class RecipeStep(BaseModel):
     """Beginner-proof recipe step linked to transcript snippet and video timestamp/clip."""
 
@@ -282,6 +308,11 @@ class RecipeStep(BaseModel):
     step_id: str = Field(min_length=1)
     title: str = Field(min_length=1)
     instruction: str = Field(min_length=1)
+    english_text: str | None = None
+    hinglish_instruction: str | None = None
+    hinglish_text: str | None = None
+    original_text: str | None = None
+    detected_language: str | None = None
     hinglish_cue: str | None = None
     english_translation: str | None = None
     visual_cue_description: str = Field(min_length=1)
@@ -306,6 +337,7 @@ class PublishedRecipe(BaseModel):
     recipe_id: str = Field(min_length=1)
     title: str = Field(min_length=1)
     subtitle: str = "Andaaz Se — Culinary Computer Vision Recipe"
+    detected_language: str = "Hinglish"
     owner_id: str = Field(min_length=1)
     is_demo: bool = False
     status: RecipeStatus = "PUBLISHED"

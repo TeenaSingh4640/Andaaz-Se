@@ -6,6 +6,12 @@ import re
 from typing import Any
 
 from backend.shared.config import load_config
+from backend.shared.hinglish_converter import (
+    LANGUAGE_DISPLAY_NAMES,
+    convert_text_to_bilingual,
+    detect_script_language,
+    normalize_token_to_hinglish,
+)
 from backend.shared.schemas import DetectedMoment, MomentType, OpenEndedRecipeExtraction, VideoExtractionSummary
 from backend.shared.store import RecipeStore, get_store
 
@@ -57,16 +63,20 @@ def extract_word_tokens(transcribe_json: dict[str, Any]) -> list[dict[str, Any]]
         if item.get("type") != "pronunciation":
             continue
         alts = item.get("alternatives") or []
+        raw_content = alts[0].get("raw_content") or alts[0].get("content", "") if alts else ""
         content = alts[0].get("content", "") if alts else ""
+        hinglish_tok, _ = normalize_token_to_hinglish(raw_content or content)
         conf = float(alts[0].get("confidence", "1.0")) if alts else 0.0
         start_s = float(item["start_time"]) if "start_time" in item else None
         end_s = float(item["end_time"]) if "end_time" in item else None
-        if not content or start_s is None or end_s is None:
+        if not (raw_content or content) or start_s is None or end_s is None:
             continue
+        norm_word = hinglish_tok or content
         words.append(
             {
-                "word": content,
-                "lower": content.lower(),
+                "word": norm_word,
+                "raw_word": raw_content or content,
+                "lower": norm_word.lower(),
                 "start_ms": int(round(start_s * 1000)),
                 "end_ms": int(round(end_s * 1000)),
                 "confidence": conf,
@@ -190,20 +200,34 @@ def detect_moments_from_transcript(
 
     moments: list[DetectedMoment] = []
     for idx, cl in enumerate(clauses, start=1):
-        text = " ".join(w["word"] for w in cl)
-        m_type, matched = _classify_clause_moment(text)
-        is_blind, blind_reason = _classify_camera_blind(text)
-        ingredient = _extract_clause_noun_phrase(text)
+        raw_items_str = " ".join(w.get("raw_word", w["word"]) for w in cl)
+        hinglish_text = " ".join(w["word"] for w in cl)
+        raw_text = raw_items_str or hinglish_text
+        bilingual = convert_text_to_bilingual(raw_text)
+        final_hinglish = bilingual["hinglish"] or hinglish_text
+        lang_code = bilingual["source_language"]
+        lang_label = LANGUAGE_DISPLAY_NAMES.get(lang_code.lower(), lang_code)
+        eng_hint = bilingual["english_hint"] if lang_code != "en" else raw_text
+        m_type, matched = _classify_clause_moment(final_hinglish)
+        is_blind, blind_reason = _classify_camera_blind(final_hinglish)
+        ingredient = _extract_clause_noun_phrase(final_hinglish)
         moments.append(
             DetectedMoment(
                 moment_id=f"m_{idx:03d}",
                 recipe_id=recipe_id,
                 start_ms=cl[0]["start_ms"],
                 end_ms=max(cl[-1]["end_ms"], cl[0]["start_ms"] + 500),
-                spoken_text=text,
+                spoken_text=final_hinglish if raw_text != final_hinglish else raw_text,
+                original_text=raw_text,
+                hinglish_phrase=final_hinglish,
+                hinglish_text=final_hinglish,
+                english_translation=eng_hint if lang_code != "en" else None,
+                english_text=eng_hint,
+                source_language=lang_code,
+                detected_language=lang_label,
                 matched_phrase=matched,
                 ingredient_guess=ingredient,
-                heat_flame_level=_extract_heat_hint(text),
+                heat_flame_level=_extract_heat_hint(final_hinglish),
                 type=m_type,
                 is_camera_blind=is_blind,
                 camera_blind_reason=blind_reason,
@@ -247,6 +271,8 @@ def merge_open_ended_moments(
             if matched_existing is not None:
                 if cand.ingredient and matched_existing.ingredient_guess == "cooking ingredient":
                     matched_existing.ingredient_guess = cand.ingredient
+                if cand.hinglish_translation:
+                    matched_existing.hinglish_phrase = cand.hinglish_translation
                 if cand.english_translation and not matched_existing.english_translation:
                     matched_existing.english_translation = cand.english_translation
                 if cand.heat_flame_level and not matched_existing.heat_flame_level:
@@ -258,6 +284,7 @@ def merge_open_ended_moments(
                     )
                 continue
 
+            conv = convert_text_to_bilingual(cand.spoken_or_visual_cue)
             merged.append(
                 DetectedMoment(
                     moment_id=f"m_{len(merged) + 1:03d}",
@@ -265,7 +292,9 @@ def merge_open_ended_moments(
                     start_ms=t_ms,
                     end_ms=max(t_ms + 500, end_ms),
                     spoken_text=cand.spoken_or_visual_cue,
-                    english_translation=cand.english_translation,
+                    hinglish_phrase=cand.hinglish_translation or conv["hinglish"],
+                    english_translation=cand.english_translation or conv["english_hint"],
+                    source_language=conv["source_language"],
                     matched_phrase=cand.utensil or "multimodal_timeline",
                     ingredient_guess=cand.ingredient,
                     heat_flame_level=cand.heat_flame_level,
@@ -281,16 +310,23 @@ def merge_open_ended_moments(
         if any(abs(m.start_ms - t_ms) <= 1800 for m in merged):
             continue
         label = str(ve.get("summary") or "Silent visual cooking transition observed in frame")
+        ing_guess = str(ve.get("ingredient_guess") or "active pan contents")
         merged.append(
             DetectedMoment(
                 moment_id=f"m_{len(merged) + 1:03d}",
                 recipe_id=recipe_id,
                 start_ms=t_ms,
                 end_ms=min(max_ms, int(ve.get("end_ms", t_ms + 3000))),
-                spoken_text=f"[Visual Action] {label}",
+                spoken_text=label,
+                original_text=label,
+                hinglish_phrase=f"{ing_guess} pan action — {label}",
+                hinglish_text=f"{ing_guess} pan action — {label}",
                 english_translation=label,
+                english_text=label,
+                source_language="visual",
+                detected_language="Visual Timeline",
                 matched_phrase="silent_visual_event",
-                ingredient_guess=str(ve.get("ingredient_guess") or "active pan contents"),
+                ingredient_guess=ing_guess,
                 type=ve.get("moment_type", "action"),
             )
         )
@@ -402,10 +438,39 @@ def build_extraction_summary(
         if m.is_camera_blind
     ]
 
+    raw_items = " ".join(
+        str((it.get("alternatives") or [{}])[0].get("content", ""))
+        for it in transcribe_json.get("results", {}).get("items", [])
+        if it.get("type") == "pronunciation"
+    ).strip()
+    raw_full = (
+        (transcripts[0].get("raw_transcript") if transcripts else "")
+        or raw_items
+        or full_text
+    )
+    results_lang = str(transcribe_json.get("results", {}).get("language_code") or "").split("-")[0]
+    moment_lang = next((m.source_language for m in moments if getattr(m, "source_language", None) and m.source_language != "en"), "")
+    script_lang = detect_script_language(raw_full)
+    lang_code = str(
+        (multimodal_extraction.source_language if multimodal_extraction and multimodal_extraction.source_language != "auto" else "")
+        or transcribe_json.get("detected_language")
+        or (script_lang if script_lang != "en" else "")
+        or results_lang
+        or moment_lang
+        or "en"
+    )
+    lang_label = LANGUAGE_DISPLAY_NAMES.get(lang_code.lower(), lang_code)
+    bilingual_full = convert_text_to_bilingual(raw_full or full_text, source_lang=lang_code)
+    hinglish_transcript = bilingual_full["hinglish"] or full_text
+
     return VideoExtractionSummary(
         recipe_id=recipe_id,
         dish_name=dish_name,
         cuisine=cuisine,
+        source_language=lang_label,
+        detected_language=lang_label,
+        hinglish_transcript=hinglish_transcript,
+        original_transcript=raw_full or full_text,
         cooking_method=cooking_method,
         extraction_mode=extraction_mode,
         duration_ms=int(video_metadata.get("duration_ms", 0)),
@@ -442,11 +507,33 @@ def lambda_handler(
     moments = detect_moments_from_transcript(recipe_id=recipe_id, transcribe_json=transcribe_json)
     active_store = get_store(store)
     recipe_doc = active_store.get_recipe(recipe_id) or {}
+    vmeta = event.get("video_metadata") or recipe_doc.get("video_metadata") or {}
+    if not moments:
+        dur_ms = max(int(vmeta.get("duration_ms", 0) or 15000), 6000)
+        spans = [(0, min(dur_ms, int(dur_ms * 0.33))), (int(dur_ms * 0.33), int(dur_ms * 0.66)), (int(dur_ms * 0.66), dur_ms)]
+        for idx, (s_ms, e_ms) in enumerate(spans, start=1):
+            moments.append(
+                DetectedMoment(
+                    moment_id=f"m_vis_{idx:03d}",
+                    recipe_id=recipe_id,
+                    start_ms=s_ms,
+                    end_ms=max(e_ms, s_ms + 1500),
+                    spoken_text=f"Visual cooking stage {idx}",
+                    hinglish_phrase=f"Pan aur ingredients stage {idx}",
+                    hinglish_text=f"Pan aur ingredients stage {idx}",
+                    english_translation=f"Observe pan and ingredients at stage {idx}",
+                    english_text=f"Observe pan and ingredients at stage {idx}",
+                    source_language="auto",
+                    detected_language="Visual Timeline",
+                    ingredient_guess="active pan contents",
+                    type="visual_cue",
+                )
+            )
     summary = build_extraction_summary(
         recipe_id=recipe_id,
         transcribe_json=transcribe_json,
         moments=moments,
-        video_metadata=event.get("video_metadata") or recipe_doc.get("video_metadata"),
+        video_metadata=vmeta,
         filename=recipe_doc.get("video_key", "").split("/")[-1],
         user_title=recipe_doc.get("title", ""),
     )

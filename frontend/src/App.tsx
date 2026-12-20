@@ -17,14 +17,14 @@ import { UploadFlow } from './components/UploadFlow'
 import type { DemoBundle, PipelineStage, PublishedRecipe, RecipeStep } from './types'
 
 const SAMPLE_COMPLETED_STAGES: PipelineStage[] = [
-  { id: 'UPLOAD', label: 'S3 Upload', service: 'Amazon S3', status: 'done', detail: 'Sample Gajar Ka Halwa MP4' },
-  { id: 'PREPARE', label: 'Prepare Media', service: 'Lambda + FFmpeg', status: 'done', detail: '48.0s · 640x360 · 24.0 fps' },
-  { id: 'TRANSCRIBE', label: 'Hinglish ASR', service: 'Amazon Transcribe', status: 'done', detail: 'Word-level timestamps + custom vocabulary' },
-  { id: 'DETECT_MOMENTS', label: 'Detail Extraction', service: 'Extractor Lambda', status: 'done', detail: '6 key moments · 4 vague phrases · 1 sensory cue' },
-  { id: 'EXTRACT_FRAMES', label: 'Cut Keyframes & Clips', service: 'Lambda + FFmpeg', status: 'done', detail: 'Dense keyframes & 6s clips extracted' },
-  { id: 'VISION_READ', label: 'CV + Multimodal', service: 'OpenCV + MediaPipe + Nova', status: 'done', detail: "Hand landmarks, segmentation & volume ('ek mutthi cheeni')" },
-  { id: 'CONFIDENCE_GATE', label: 'Uncertainty Check', service: 'Calibration Engine', status: 'done', detail: 'Confidence & Ask Dadi sensory cues tagged' },
-  { id: 'PUBLISH', label: 'Grounded Recipe', service: 'RecipeWriter + Guardrails', status: 'done', detail: 'Published grounded Sample Recipe' },
+  { id: 'UPLOAD', label: '1. Upload', service: 'Amazon S3', status: 'done', detail: 'Video uploaded securely' },
+  { id: 'PREPARE', label: '2. Media Prep', service: 'Lambda + FFmpeg', status: 'done', detail: '48.0s · 640x360 · 24.0 fps' },
+  { id: 'TRANSCRIBE', label: '3. Speech ASR', service: 'Whisper / Transcribe', status: 'done', detail: 'Word-level timestamps extracted' },
+  { id: 'DETECT_MOMENTS', label: '4. Full-Video Timeline', service: 'Semantic Extractor', status: 'done', detail: '6 culinary moments detected' },
+  { id: 'EXTRACT_FRAMES', label: '5. Keyframes & Clips', service: 'Lambda + FFmpeg', status: 'done', detail: 'Keyframes & 6s clips ready' },
+  { id: 'VISION_READ', label: '6. CV + Multimodal', service: 'OpenCV + Bedrock', status: 'done', detail: 'Scale-locked hand & utensil analysis' },
+  { id: 'CONFIDENCE_GATE', label: '7. Uncertainty Check', service: 'Calibration Engine', status: 'done', detail: 'Sensory & uncertainty cues tagged' },
+  { id: 'PUBLISH', label: '8. Grounded Recipe', service: 'RecipeWriter + Guardrails', status: 'done', detail: 'Grounded recipe published' },
 ]
 
 export function App() {
@@ -71,7 +71,6 @@ export function App() {
     }
   }
 
-  // Deep-link support for QR code scans (?recipe=<recipe_id>)
   useEffect(() => {
     if (typeof window === 'undefined') return
     const id = new URLSearchParams(window.location.search).get('recipe')
@@ -93,31 +92,32 @@ export function App() {
       : null
 
   return (
-    <div className="min-h-screen bg-[#FBF6EE] text-[#2D211B]">
-      {/* Minimal Header with Upload-First Home + Library + Small Corner Sample Button */}
-      <header className="border-b border-[#E7D4BC] bg-[#FFFDF8]/90 backdrop-blur print:hidden">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+    <div className="min-h-screen bg-[#FAF6F0] text-[#231915]">
+      {/* Calm 64px Studio Top Bar matching Stitch design */}
+      <header className="sticky top-0 z-30 border-b border-[#E8DDD0] bg-[#FAF6F0]/90 backdrop-blur-md print:hidden">
+        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
           <button type="button" onClick={goHome} className="flex items-center gap-3 text-left">
-            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#9E3B1F] text-white shadow-sm">
-              <Flame className="h-5 w-5" />
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#F7ECE8] text-[#A83B1E] ring-1 ring-[#EAD3CA]">
+              <Flame className="h-4.5 w-4.5" />
             </div>
-            <div>
-              <p className="text-[11px] font-bold uppercase tracking-widest text-[#9E3B1F]">
+            <div className="flex items-baseline gap-2.5">
+              <h1 className="text-base font-extrabold tracking-tight text-[#231915]">Andaaz Se</h1>
+              <span className="hidden h-3.5 w-px bg-[#DFD1C1] sm:inline-block" />
+              <p className="hidden text-xs font-medium text-[#6D594D] sm:inline-block">
                 Culinary Computer Vision Analyzer
               </p>
-              <h1 className="text-lg font-extrabold tracking-tight text-[#2D211B]">Andaaz Se</h1>
             </div>
           </button>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-2">
             {viewMode !== 'upload' ? (
               <button
                 type="button"
                 onClick={goHome}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[#D8BE9F] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#5B4538] hover:bg-[#FBF6EE]"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#E2D5C5] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#231915] shadow-2xs transition hover:border-[#A83B1E]/40 hover:bg-[#FAF6F0]"
               >
-                <ArrowLeft className="h-3.5 w-3.5" />
-                Back to Video Upload
+                <ArrowLeft className="h-3.5 w-3.5 text-[#6D594D]" />
+                Back to Upload
               </button>
             ) : (
               <>
@@ -127,23 +127,23 @@ export function App() {
                     setViewError(null)
                     setViewMode('library')
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#DEC9B2] bg-white px-3 py-1.5 text-xs font-semibold text-[#6B5447] hover:border-[#9E3B1F] hover:text-[#9E3B1F]"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#E2D5C5] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#231915] shadow-2xs transition hover:border-[#A83B1E]/40 hover:text-[#A83B1E]"
                 >
-                  <BookOpen className="h-3.5 w-3.5 text-[#9E3B1F]" />
+                  <BookOpen className="h-3.5 w-3.5 text-[#6D594D]" />
                   Recipe Library
                 </button>
                 <button
                   type="button"
                   disabled={loadingView}
                   onClick={() => void openSampleVideo()}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#DEC9B2] bg-white px-3 py-1.5 text-xs font-semibold text-[#6B5447] hover:border-[#9E3B1F] hover:text-[#9E3B1F] disabled:opacity-60"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#E2D5C5] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#231915] shadow-2xs transition hover:border-[#A83B1E]/40 hover:text-[#A83B1E] disabled:opacity-60"
                 >
                   {loadingView ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[#A83B1E]" />
                   ) : (
-                    <Sparkles className="h-3.5 w-3.5 text-[#9E3B1F]" />
+                    <Sparkles className="h-3.5 w-3.5 text-[#A83B1E]" />
                   )}
-                  Try with Sample Video
+                  Try Sample Video
                 </button>
               </>
             )}
@@ -151,9 +151,9 @@ export function App() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl px-4 py-8">
+      <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
         {viewError && (
-          <div className="mb-6 rounded-xl bg-red-50 p-3 text-xs text-red-800 ring-1 ring-red-200">
+          <div className="mb-6 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-900">
             {viewError}
           </div>
         )}
@@ -161,6 +161,7 @@ export function App() {
         {viewMode === 'upload' && (
           <UploadFlow
             session={session}
+            onOpenSample={() => void openSampleVideo()}
             onOpenPanCheck={(recipeId, step) => setPanCheckTarget({ recipeId, step })}
           />
         )}
@@ -168,6 +169,7 @@ export function App() {
         {viewMode === 'library' && (
           <RecipeLibraryView
             session={session}
+            onAnalyzeNew={goHome}
             onOpenRecipe={(rid) => void openRecipeById(rid)}
           />
         )}
@@ -177,6 +179,9 @@ export function App() {
             <LiveStageTracker
               stages={SAMPLE_COMPLETED_STAGES}
               overallStatus="PUBLISHED"
+              dishName={sampleBundle.extraction_summary?.dish_name || sampleBundle.recipe.title}
+              cuisine={sampleBundle.extraction_summary?.cuisine}
+              momentsCount={sampleBundle.moment_analyses.length}
             />
             <AnalysisDashboard
               summary={sampleBundle.extraction_summary}
@@ -197,6 +202,9 @@ export function App() {
             <LiveStageTracker
               stages={savedRecipeState.stages || []}
               overallStatus={savedRecipeState.status || 'PUBLISHED'}
+              dishName={savedRecipeState.extraction_summary?.dish_name || undefined}
+              cuisine={savedRecipeState.extraction_summary?.cuisine}
+              momentsCount={savedRecipeState.moments?.length}
               error={savedRecipeState.error}
             />
             <AnalysisDashboard
