@@ -13,6 +13,14 @@ Every **winter**, Indian kitchens come alive with cherished seasonal recipes—l
 
 ---
 
+## Demo Video
+
+[![Watch Andaaz Se Demo on YouTube](https://img.youtube.com/vi/2FN60E__wUw/hqdefault.jpg)](https://www.youtube.com/watch?v=2FN60E__wUw)
+
+**Watch full walkthrough on YouTube:** https://www.youtube.com/watch?v=2FN60E__wUw
+
+---
+
 ## The Problem
 
 - **Audio alone misses the recipe:** Home cooks rarely measure ingredients in grams. When Dadi says *"bas itna sa"*, *"chutki bhar"*, or *"thoda aur"* while pinching or pouring on camera, speech transcripts capture **zero** quantity information.
