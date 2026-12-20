@@ -36,6 +36,46 @@
 
 ---
 
+## How to Use the Web App (Example: Dadi’s *Gajar Ka Halwa*)
+
+### How You Use It (4 Simple Steps)
+
+1. **Upload Dadi’s Cooking Video (or Click *Try Sample Video*):**
+   - Open the upload-first home screen and drop your video (e.g., Dadi making winter **Gajar Ka Halwa** in Hindi, Hinglish, Kannada, Bengali, or any regional language).
+   - Check the family consent box.
+   - *(Optional, for tighter accuracy)* Draw a quick box around a visible utensil on **Frame 1** (like her *steel katori* or *kadhai*) to lock `px_per_cm` scale, and optionally enter starting bowl weights (e.g., `1 kg` grated *gajar*, `200 g` *cheeni*, `1 L` milk).
+   - Click **Start Analysis**.
+2. **Watch Live AWS Pipeline Progress:**
+   - The **Live Stage Tracker** updates in real time as the backend extracts audio, detects language + timestamps, locates vague gestures & silent visual pan additions, runs 6-stage Computer Vision math, and synthesizes the Hinglish recipe.
+3. **Inspect Video Insights & Visual Proof:**
+   - As soon as processing completes, the app opens the **Analysis Dashboard**—click any spoken phrase (like *"ek mutthi cheeni"* or *"thoda sa ghee"*) or timeline marker to jump the video player to that exact second.
+   - Switch image tabs between **Landmarks + Mask**, **Raw Frame**, and **ROI Telemetry** to see *how* each measurement range was calculated.
+   - Review any flagged speech-vs-video mismatches or `"Ask Dadi"` camera-blind sensory cues (*"khushboo aaye"*), surfaced transparently without blocking your workflow.
+4. **Switch to Cook-Along Mode:**
+   - Click **Open Grounded Recipe** to cook from the calibrated *Gajar Ka Halwa* guide using hands-free Hinglish audio, `1x / 2x / 4x` serving scaling, built-in timers, and **Check My Pan** visual comparison.
+
+### What You Get Back From That One Video
+
+- **Automatically Detected Dish & Full Video Summary:** Dish title, cuisine, detected utensils, cooking stages, and detected language badge (e.g., `Detected: Hindi/Hinglish → Hinglish` or `Detected: Kannada → Hinglish`).
+- **Interactive Timestamped Transcript (Trilingual Toggle):** Clickable timeline synced to the video player with instant switching between **Hinglish**, **English**, and **Original Native Script**.
+- **Calibrated Ingredients Table (Honest `min–max` Ranges):** Every ingredient lists its `[min, max]` grams/ml, household equivalent (e.g., `30–45 g · ~2.5–3.5 tbsp`), calculation basis (`Hand Biometrics`, `Utensil Scale`, `Pour Physics`, `Anchor Weight`), and confidence/verification badge.
+- **Visual CV Proof Per Moment:** Annotated keyframes showing hand landmarks, ingredient segmentation contours, `px_per_cm` scale bars, HSV/LAB pan browning (`ΔE`) metrics, acoustic sizzle/steam detection, and speech-vs-video mismatch alerts.
+- **Beginner-Proof Published Recipe:**
+  - Numbered steps quoting Dadi's exact words alongside natural Hinglish and English instructions.
+  - **"Look for this"** sharpest keyframes showing how the *gajar* or *khoya* should look before moving to the next step.
+  - **"Watch 6s Clip"** micro-videos for each crucial technique.
+  - **"Ask Dadi"** callouts for camera-blind aroma, taste, and heat-feel cues.
+- **Hands-Free Hinglish Voice Narration (`Amazon Polly` + `gTTS`):**
+  - Individual **Listen** buttons per step + full recipe overview playback.
+  - Bottom **Cook-Along Audio Bar** (`0.85x / 1x / 1.25x` speed, Play/Pause, Next/Repeat/Back, and optional mic voice commands) speaking measurements naturally as *"bada chamach"*, *"chota chamach"*, *"gram"*, and *"lagbhag"*.
+- **Smart Kitchen Tools & Ownership Controls:**
+  - **Servings Scaler (`1x` / `2x` / `4x`)** and **Auto Step Timers** extracted from video durations.
+  - **Check My Pan** modal that compares your live pan photo against Dadi's target frame using Amazon Bedrock Nova Pro.
+  - **Recipe Library & Side-by-Side Comparison** to compare saved family recipes.
+  - **Printable Recipe Card with QR Code** + **Delete My Data** button to purge all uploaded media and records.
+
+---
+
 ## Architecture Diagram
 
 ```mermaid
