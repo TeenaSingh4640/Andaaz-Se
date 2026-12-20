@@ -55,7 +55,7 @@ export function App() {
 
   async function openRecipeById(recipeId: string) {
     if (recipeId === 'demo_gajar_halwa') {
-      await openSampleVideo()
+      await openSampleVideo()//fgnhdrswaiiuwhnv9eiouwasvhbnaeiorwuavhfaerzou9fhvbaeqru9eouvhfdeuabveugh
       return
     }
     setLoadingView(true)
