@@ -1,6 +1,15 @@
-# Andaaz Se — Dadi’s Intuition, Zero Guesswork
+![React 18](https://img.shields.io/badge/React_18-TypeScript-000000?style=flat)
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=flat)
+![OpenCV](https://img.shields.io/badge/OpenCV-MediaPipe-0284C7?style=flat)
+![AWS](https://img.shields.io/badge/AWS-SAM_%26_Step_Functions-EA7B2A?style=flat)
+![Amazon](https://img.shields.io/badge/Amazon-Bedrock_%26_Polly-7C3AED?style=flat)
+![Agents](https://img.shields.io/badge/Agents-Strands_SDK-0F766E?style=flat)
+![Policy](https://img.shields.io/badge/Policy-Cedar-65A30D?style=flat)
 
-**Andaaz Se** turns unscripted home cooking videos of any dish into calibrated, beginner-proof recipes backed by real Computer Vision proof instead of AI guesswork. When a cook speaks in intuition—saying phrases like *"ek mutthi pyaaz"* or *"thoda sa ghee"* across regional languages—the system aligns timestamped speech with synchronized video keyframes, hand/utensil spatial scale math, and pan-state analysis. Instead of hallucinating fake exact numbers, it outputs honest `min–max` quantity ranges, annotated visual evidence, and hands-free Hinglish voice guidance powered by AWS serverless and agentic workflows.
+# Andaaz Se
+### Dadi’s Intuition, Zero Guesswork
+
+Every **winter**, Indian kitchens come alive with cherished seasonal recipes—like slow-simmered *Gajar Ka Halwa*, *Sarson Ka Saag*, and comforting family classics—made purely from Dadi’s intuition rather than measuring cups. **Andaaz Se** turns unscripted winter and home cooking videos into calibrated, beginner-proof recipes backed by real Computer Vision proof instead of AI guesswork. When Dadi speaks in intuition—saying *"ek mutthi cheeni"*, *"thoda sa ghee"*, or *"ek mutthi pyaaz"* across regional languages—the system aligns timestamped speech with synchronized video keyframes, hand/utensil scale math, and pan-state analysis. Instead of fabricating single numbers, it outputs honest `min–max` quantity ranges, annotated visual evidence, and hands-free Hinglish voice guidance powered by AWS serverless and agentic workflows.
 
 ---
 
