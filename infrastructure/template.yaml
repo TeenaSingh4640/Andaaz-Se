@@ -192,6 +192,8 @@ Resources:
         - S3CrudPolicy:
             BucketName: !Ref MediaBucket
         - DynamoDBCrudPolicy:
+            TableName: !Ref RecipesTable
+        - DynamoDBCrudPolicy:
             TableName: !Ref MomentsTable
     Metadata:
       DockerTag: media-extract-v1
