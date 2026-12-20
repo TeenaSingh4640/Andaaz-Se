@@ -8,3 +8,4 @@ python-multipart>=0.0.12
 opencv-python-headless>=4.10.0
 mediapipe>=0.10.14
 numpy>=1.26.0
+faster-whisper>=1.1.0

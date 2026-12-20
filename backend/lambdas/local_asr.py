@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import os
 import threading
 from pathlib import Path
 from typing import Any
 
 _WHISPER_LOCK = threading.Lock()
 _WHISPER_MODEL: Any | None = None
-_WHISPER_CACHE = Path(__file__).resolve().parents[2] / ".tools" / "whisper_cache"
+_DEFAULT_CACHE = Path(__file__).resolve().parents[2] / ".tools" / "whisper_cache"
+_WHISPER_CACHE = Path(os.environ.get("WHISPER_CACHE_DIR") or str(_DEFAULT_CACHE))
+_WHISPER_SIZE = os.environ.get("WHISPER_MODEL_SIZE", "tiny")
 
 
 def _get_whisper_model() -> Any | None:
@@ -19,21 +22,27 @@ def _get_whisper_model() -> Any | None:
                 try:
                     from faster_whisper import WhisperModel
 
-                    _WHISPER_CACHE.mkdir(parents=True, exist_ok=True)
+                    cache_dir = _WHISPER_CACHE
+                    try:
+                        cache_dir.mkdir(parents=True, exist_ok=True)
+                    except OSError:
+                        cache_dir = Path("/tmp/whisper_cache")
+                        cache_dir.mkdir(parents=True, exist_ok=True)
+
                     try:
                         _WHISPER_MODEL = WhisperModel(
-                            "tiny",
+                            _WHISPER_SIZE,
                             device="cpu",
                             compute_type="int8",
-                            download_root=str(_WHISPER_CACHE),
+                            download_root=str(cache_dir),
                             local_files_only=True,
                         )
                     except Exception:
                         _WHISPER_MODEL = WhisperModel(
-                            "tiny",
+                            _WHISPER_SIZE,
                             device="cpu",
                             compute_type="int8",
-                            download_root=str(_WHISPER_CACHE),
+                            download_root=str(cache_dir),
                         )
                 except Exception:
                     return None

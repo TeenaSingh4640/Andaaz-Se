@@ -25,17 +25,17 @@ class AppConfig:
 
 def load_config() -> AppConfig:
     return AppConfig(
-        aws_region=os.environ.get("AWS_REGION", "ap-south-1"),
+        aws_region=os.environ.get("AWS_REGION", "us-east-1"),
         s3_bucket=os.environ.get("S3_BUCKET", "andaaz-se-media-local"),
         recipes_table=os.environ.get("RECIPES_TABLE", "AndaazSeRecipes"),
         moments_table=os.environ.get("MOMENTS_TABLE", "AndaazSeMoments"),
         dadi_units_table=os.environ.get("DADI_UNITS_TABLE", "DadiUnits"),
         state_machine_arn=os.environ.get("STATE_MACHINE_ARN", ""),
         bedrock_vision_model_id=os.environ.get(
-            "BEDROCK_VISION_MODEL_ID", "apac.amazon.nova-pro-v1:0"
+            "BEDROCK_VISION_MODEL_ID", "us.amazon.nova-pro-v1:0"
         ),
         bedrock_text_model_id=os.environ.get(
-            "BEDROCK_TEXT_MODEL_ID", "apac.amazon.nova-lite-v1:0"
+            "BEDROCK_TEXT_MODEL_ID", "us.amazon.nova-lite-v1:0"
         ),
         bedrock_guardrail_id=os.environ.get("BEDROCK_GUARDRAIL_ID") or None,
         bedrock_guardrail_version=os.environ.get("BEDROCK_GUARDRAIL_VERSION") or None,

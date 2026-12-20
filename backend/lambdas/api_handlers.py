@@ -315,6 +315,22 @@ class AndaazSeService:
         if not rec:
             raise KeyError(f"Recipe {recipe_id} not found")
 
+        if (
+            rec.get("execution_arn")
+            and rec.get("status") not in {"PUBLISHED", "AWAITING_HUMAN_REVIEW", "FAILED"}
+            and (not self.cfg.use_mock_llm or self.cfg.localstack_endpoint)
+        ):
+            try:
+                sfn = make_boto_client("stepfunctions", self.cfg)
+                ex = sfn.describe_execution(executionArn=rec["execution_arn"])
+                if ex.get("status") in {"FAILED", "TIMED_OUT", "ABORTED"}:
+                    err_msg = f"{ex.get('error', 'PipelineError')}: {ex.get('cause', 'Execution failed')}"[:400]
+                    self.store.update_recipe(recipe_id, {"status": "FAILED", "error": err_msg})
+                    rec["status"] = "FAILED"
+                    rec["error"] = err_msg
+            except Exception:
+                pass
+
         is_demo = bool(rec.get("is_demo", False))
         is_pub = bool(rec.get("is_published", False))
         action = "ReadDemoRecipe" if is_demo else "ReadPrivateRecipe"

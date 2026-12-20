@@ -18,4 +18,8 @@ COPY demo ${LAMBDA_TASK_ROOT}/demo
 
 RUN pip install --no-cache-dir -r ${LAMBDA_TASK_ROOT}/requirements-container.txt
 
+# Pre-bake faster-whisper tiny model (99 languages incl. EN, HI, TA, TE, KN, MR, GU, AS)
+ENV WHISPER_CACHE_DIR=/opt/whisper_cache
+RUN python -c "from faster_whisper import WhisperModel; WhisperModel('tiny', device='cpu', compute_type='int8', download_root='/opt/whisper_cache')"
+
 CMD ["backend.lambdas.media_processor.prepare_handler"]

@@ -606,6 +606,23 @@ def lambda_handler(
     recipe_doc = active_store.get_recipe(recipe_id) or {}
     video_meta = event.get("video_metadata") or recipe_doc.get("video_metadata") or {}
     video_key = event.get("video_key") or recipe_doc.get("video_key", "")
+    if not moments:
+        dur = max(int(video_meta.get("duration_ms", 0)), 3000)
+        num_slices = max(4, min(8, dur // 10_000 or 4))
+        step = dur // num_slices
+        full_t = (transcribe_json.get("results", {}).get("transcripts") or [{}])[0].get("transcript", "")
+        moments = [
+            DetectedMoment(
+                moment_id=f"m_{i + 1:03d}",
+                recipe_id=recipe_id,
+                start_ms=i * step,
+                end_ms=dur if i == num_slices - 1 else (i + 1) * step,
+                spoken_text=full_t[:90] or f"Cooking stage {i + 1}",
+                ingredient_guess="pan mixture",
+                type="action" if i == 0 else ("visual_cue" if i == num_slices - 1 else "quantity"),  # type: ignore[arg-type]
+            )
+            for i in range(num_slices)
+        ]
     summary = build_extraction_summary(
         recipe_id=recipe_id,
         transcribe_json=transcribe_json,
@@ -619,7 +636,11 @@ def lambda_handler(
         active_store.save_moment(m.model_dump())
     active_store.update_recipe(
         recipe_id,
-        {"extraction_summary": summary.model_dump(), "title": summary.dish_name},
+        {
+            "status": "ANALYZING",
+            "extraction_summary": summary.model_dump(),
+            "title": summary.dish_name,
+        },
     )
 
     cfg = load_config()

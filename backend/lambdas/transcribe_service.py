@@ -202,7 +202,12 @@ def _run_transcribe_job(
 
 
 def lambda_handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
-    """Step Functions TRANSCRIBE handler with hi-IN/en-IN multi-language + fallback merge."""
+    """Step Functions TRANSCRIBE handler running faster-whisper inside the Lambda container."""
+    import tempfile
+    from pathlib import Path
+
+    from backend.lambdas.local_asr import transcribe_audio_local
+
     cfg = load_config()
     recipe_id = event["recipe_id"]
     audio_key = event["audio_key"]
@@ -216,58 +221,29 @@ def lambda_handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]
         }
 
     s3 = make_boto_client("s3", cfg)
-    transcribe = make_boto_client("transcribe", cfg)
-    media_uri = f"s3://{cfg.s3_bucket}/{audio_key}"
-    vocab_name = ensure_custom_vocabulary(cfg.transcribe_vocab_name, "hi-IN", cfg)
-    suffix = int(time.time())
-
     output_key = f"recipes/{recipe_id}/transcript.json"
-    mode = "multi_lang"
 
-    try:
-        transcript = _run_transcribe_job(
-            transcribe=transcribe,
-            s3=s3,
-            bucket=cfg.s3_bucket,
-            job_name=f"andaaz-{recipe_id}-multi-{suffix}",
-            media_uri=media_uri,
-            output_key=output_key,
-            identify_multi=True,
-            vocab_name=vocab_name,
-        )
-        if timestamp_quality_degraded(transcript):
-            raise ValueError("Multi-language timestamps degraded; falling back to dual merge")
-    except Exception:
-        mode = "dual_merge_fallback"
-        hi_json = _run_transcribe_job(
-            transcribe=transcribe,
-            s3=s3,
-            bucket=cfg.s3_bucket,
-            job_name=f"andaaz-{recipe_id}-hi-{suffix}",
-            media_uri=media_uri,
-            output_key=f"recipes/{recipe_id}/transcript_hi.json",
-            language_code="hi-IN",
-            vocab_name=vocab_name,
-        )
-        en_json = _run_transcribe_job(
-            transcribe=transcribe,
-            s3=s3,
-            bucket=cfg.s3_bucket,
-            job_name=f"andaaz-{recipe_id}-en-{suffix}",
-            media_uri=media_uri,
-            output_key=f"recipes/{recipe_id}/transcript_en.json",
-            language_code="en-IN",
-        )
-        transcript = merge_dual_transcripts(hi_json, en_json)
-        s3.put_object(
-            Bucket=cfg.s3_bucket,
-            Key=output_key,
-            Body=json.dumps(transcript, ensure_ascii=False).encode("utf-8"),
-            ContentType="application/json",
-        )
+    with tempfile.TemporaryDirectory() as tmp:
+        audio_path = Path(tmp) / "audio.wav"
+        s3.download_file(cfg.s3_bucket, audio_key, str(audio_path))
+        transcript = transcribe_audio_local(audio_path)
+
+    if transcript is None:
+        transcript = {
+            "jobName": "whisper-silent",
+            "detected_language": "en",
+            "results": {"transcripts": [{"transcript": ""}], "items": []},
+        }
+
+    s3.put_object(
+        Bucket=cfg.s3_bucket,
+        Key=output_key,
+        Body=json.dumps(transcript, ensure_ascii=False).encode("utf-8"),
+        ContentType="application/json",
+    )
 
     return {
         "recipe_id": recipe_id,
         "transcript_key": output_key,
-        "mode": mode,
+        "mode": f"whisper ({transcript.get('detected_language', 'multi')})",
     }

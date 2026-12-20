@@ -5,10 +5,10 @@ Description: Andaaz Se — Winter Recipes from Dadi (Serverless Multimodal + Str
 Parameters:
   BedrockVisionModelId:
     Type: String
-    Default: apac.amazon.nova-pro-v1:0
+    Default: us.amazon.nova-pro-v1:0
   BedrockTextModelId:
     Type: String
-    Default: apac.amazon.nova-lite-v1:0
+    Default: us.amazon.nova-lite-v1:0
   UseMockLlm:
     Type: String
     Default: "false"
@@ -33,6 +33,7 @@ Globals:
         BEDROCK_GUARDRAIL_VERSION: !GetAtt RecipeGuardrailVersion.Version
         USE_MOCK_LLM: !Ref UseMockLlm
         TRANSCRIBE_VOCAB_NAME: !Ref TranscribeVocabName
+        WHISPER_CACHE_DIR: /opt/whisper_cache
 
 Resources:
   MediaBucket:
@@ -201,20 +202,13 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       PackageType: Image
+      MemorySize: 3008
       Timeout: 600
       ImageConfig:
         Command: ["backend.lambdas.transcribe_service.lambda_handler"]
       Policies:
         - S3CrudPolicy:
             BucketName: !Ref MediaBucket
-        - Statement:
-            - Effect: Allow
-              Action:
-                - transcribe:StartTranscriptionJob
-                - transcribe:GetTranscriptionJob
-                - transcribe:CreateVocabulary
-                - transcribe:GetVocabulary
-              Resource: "*"
     Metadata:
       DockerTag: media-transcribe-v1
       DockerContext: ..
