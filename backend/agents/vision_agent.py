@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from typing import Any
 
@@ -26,6 +27,8 @@ from backend.shared.schemas import (
     VisionQuantity,
     VisualCue,
 )
+
+logger = logging.getLogger(__name__)
 
 VISION_SYSTEM_PROMPT = (
     "You are the CulinaryInsightAgent analysing ordered keyframes + Computer Vision telemetry "
@@ -129,10 +132,25 @@ class CulinaryInsightAgent:
                 {"image": {"format": "jpeg", "source": {"bytes": img_bytes}}}
             )
 
-        result = agent(content_blocks)
-        if result.structured_output is not None:
-            return VisionMomentAnalysis.model_validate(result.structured_output)
-        return VisionMomentAnalysis.model_validate_json(str(result))
+        try:
+            result = agent(content_blocks)
+            if result.structured_output is not None:
+                return VisionMomentAnalysis.model_validate(result.structured_output)
+            return VisionMomentAnalysis.model_validate_json(str(result))
+        except Exception as exc:
+            logger.warning(
+                "Bedrock vision analyze_moment failed (%s); falling back to CV telemetry analysis",
+                exc,
+            )
+            return self._mock_analyze_moment(
+                moment=moment,
+                frames_bytes=frames_bytes,
+                reference_object=reference_object,
+                anchor_weights=anchor_weights,
+                dadi_units=dadi_units,
+                cv_telemetry=cv_telemetry,
+                mock_override=mock_override,
+            )
 
     def check_pan(
         self,
@@ -163,10 +181,19 @@ class CulinaryInsightAgent:
             },
             {"image": {"format": image_format, "source": {"bytes": image_bytes}}},
         ]
-        result = agent(prompt_blocks)
-        if result.structured_output is not None:
-            return PanCheckResult.model_validate(result.structured_output)
-        return PanCheckResult.model_validate_json(str(result))
+        try:
+            result = agent(prompt_blocks)
+            if result.structured_output is not None:
+                return PanCheckResult.model_validate(result.structured_output)
+            return PanCheckResult.model_validate_json(str(result))
+        except Exception as exc:
+            logger.warning(
+                "Bedrock vision check_pan failed (%s); falling back to OpenCV pan telemetry",
+                exc,
+            )
+            return self._mock_check_pan(
+                recipe_id, step_id, target_visual_cue, image_bytes, pan_metrics
+            )
 
     @staticmethod
     def _mock_analyze_moment(
